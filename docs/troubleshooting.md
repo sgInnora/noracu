@@ -1,29 +1,86 @@
 # Troubleshooting
 
-Install, permission and first-run problems. For what each error means, see the error reference in [usage.md](usage.md#8-error-reference).
+Configuring a client by hand, permissions, start-up, updating and uninstalling. For what a tool's error means
+(`element_no_longer_valid`, `occluded`, `user_active`, `active_page_not_allowed`, …), see the
+[error reference in usage.md](usage.md#error-reference).
 
-| Symptom | Cause / fix |
+## Configure a client by hand
+
+GUI MCP clients (Claude Desktop, Cursor) do not inherit the shell's `PATH` shims (nvm, fnm, volta, Homebrew), so a
+bare `"node"` or `"npx"` often fails with `spawn ENOENT`. Run `npx noracu doctor` in the folder where you installed
+noracu: it prints the exact paths on your Mac, ready to paste. By hand, with your own paths in place of the
+placeholders:
+
+**Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json`) or **Cursor**
+(`~/.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "noracu": {
+      "command": "/absolute/path/to/node",
+      "args": ["/absolute/path/to/noracu-folder/node_modules/noracu/src/server.mjs"],
+      "env": {
+        "NORACU_READ_ONLY": "1"
+      }
+    }
+  }
+}
+```
+
+**Claude Code** (the `-e` options go right after `noracu`, before `--`):
+
+```bash
+claude mcp add -s user noracu -e NORACU_READ_ONLY=1 -- \
+  /absolute/path/to/node \
+  /absolute/path/to/noracu-folder/node_modules/noracu/src/server.mjs
+```
+
+`NORACU_READ_ONLY=1` refuses all input on the first run; pages still load in noracu's own browser. Remove it when you want input tools, then quit the MCP client
+completely (⌘Q) and reopen it.
+
+## Permissions and start-up
+
+| Symptom | Cause and fix |
 |---|---|
-| `mac_*` fails with `permission_denied: Accessibility permission is missing…` (before 0.2: error **-1719**) | Accessibility not granted to the **host** app — grant it, then quit + reopen the host; `mac_status` shows the state |
-| Screenshots show only the desktop picture (no other app's windows), or come back black | Screen Recording (Screen & System Audio Recording on macOS 15 and later) not granted to the host — grant it, then quit + reopen |
-| `ENOENT` mentioning cliclick | `brew install cliclick` (or set `NORACU_CLICLICK`) |
-| `spawn node` / `npx` `ENOENT` from a GUI host | use an absolute `node` path in the config — nvm/volta/homebrew shims are not on the GUI `PATH` |
-| `claude mcp add` fails with `Invalid environment variable format: noracu, …` | `-e` came before the server name and took the name as one more variable — put the `-e` options after it: `claude mcp add -s user noracu -e NAME=value -- …` |
-| `claude mcp add` refuses because a server named `noracu` already exists | an earlier install left its entry — remove it first with `claude mcp remove noracu` (add `-s user` if it was added for all your projects), then add the new one; in Claude Desktop's or Cursor's JSON, change the path in `args` |
-| `browser_launch` answers `browser_installing` on first use | the one-time Chromium download is under way — call it again in a minute; with auto-install disabled (`NORACU_DISABLE_AUTO_INSTALL=1`) run `npx playwright install chromium` |
-| `phone_*` says `imctl unavailable: no python3 with pyobjc found` | install pyobjc for a python3 (`python3 -m pip install pyobjc-framework-Quartz pyobjc-framework-Vision pyobjc-framework-Cocoa`; Homebrew python3 is the usual choice) or set `NORACU_PYTHON` — see [iPhone layer](iphone.md) |
-| `phone_*` refused with `mirror_not_live: …` ("Connection Paused", "iPhone in Use", "not running") or `mirror_state_unknown: …` | the mirror is not running, paused, or its state could not be read — lock the iPhone, keep it near the Mac, check `phone_status`, and call `phone_launch` (it starts Mirroring and clicks Resume) |
-| `phone_launch` says `mirror_setup_required` | iPhone Mirroring shows a setup or welcome screen (e.g. the first launch after a macOS upgrade) — finish it yourself in the iPhone Mirroring window; noracu never clicks through it |
-| `imctl_timeout: phone … did not finish within …s` | the Mac is under heavy load or the system is stuck — the action may have partly run, so check `phone_status` / `phone_screenshot` before retrying (after `phone_open`, noracu goes back to the Home Screen); the server keeps answering other calls meanwhile |
-| `input_busy: …` | an earlier phone or Mac action held the input queue for over 60 s (or `NORACU_PHONE_TIMEOUT_MS` + 15 s); the call did nothing — retry |
-| `user_active: …` | someone used this Mac's keyboard or mouse in the last 2 s, and again while noracu waited out the rest of the 2 s — nothing was sent; retry after a pause. On a Mac nobody else uses, `NORACU_USER_IDLE_S=0` turns the check off |
-| `phone_open` returns app not found for an installed app | it only taps the app's label in Spotlight's Top Hit card, or — where Spotlight shows its search field at the top and no Top Hit card — the label just under the field when the field completes the name as "<name> — Open" — use the name exactly as the phone shows it under the icon (e.g. `拼多多`, not `Pinduoduo`). "Spotlight showed no Top Hit" on an installed app usually means the iPhone's language is not English: `phone_open` reads Spotlight's "Top Hit" label — set `NORACU_TOPHIT_LABELS` to the label your iPhone shows (it covers the Top Hit label only; the "— Open" completion is read in English only). `open_not_confirmed: … never showed up on the phone` means the name did not show up in Spotlight after ⌘V: the paste may not have arrived (it can take several seconds) or the phone may have pasted its own older clipboard into the search field — retry; `phone_open` clears the field first. A one- or two-letter name such as `X` is often unreadable to OCR, so `phone_open` reports `open_not_confirmed` without tapping — open that app from its Home Screen icon (`phone_screenshot`, then `phone_tap`). `phone_open` leaves the app name on the clipboard |
-| Typed text comes out re-spaced (e.g. "no ra cu") | it went in as keystrokes (`mac_type` with `mechanism: "physical"`, or a focused element that takes no accessibility text) while a CJK input method was active — use the default `mac_type` mechanism, or `mac_paste` |
-| `element_no_longer_valid` | the snapshot is older than 30 s, or the element is gone, changed or in a window that closed — re-run `mac_ax_state` / `browser_snapshot` and use a fresh index |
-| `occluded: … — on top: {…}` | a physical click would land on something else (another window, a sheet) — bring the target forward or close what covers it; nothing was sent |
-| `ambiguous_window: … windows: […]` | the app has several windows and none is focused — pass `window` (index or title) or `window_id` from `mac_windows` |
-| `policy_denied: "cmd-q" …` | `mac_key` refuses quit / log-out / lock / force-quit / delete-immediately / empty-Trash chords unless `force: true`; to quit an app use `mac_app` |
+| `permission_denied: Accessibility …` | Turn on **Accessibility** for what macOS counts for noracu: with Claude Desktop, the `node` in its configuration (Claude Desktop starts each server as a process of its own; if `node` is not in the list, add it with **+**, ⌘⇧G and that path); for the Claude Desktop extension, **Claude Helper (Plugin)**; with Cursor or a terminal, that app. Then quit (⌘Q) and reopen the client; `mac_status` shows the state and names what to turn on |
+| `mac_screenshot` shows only the desktop picture, or comes back black | Turn on **Screen & System Audio Recording** (Screen Recording before macOS 15) for the same one, then quit and reopen the client |
+| The server refuses to start on Node 18 | Install Node 20 or later and point `command` at that `node` |
+| `spawn node` / `npx` `ENOENT` in a GUI client | Replace `"node"` / `"npx"` with the absolute paths `npx noracu doctor` prints |
+| `ENOENT` mentioning `cliclick` | `brew install cliclick`, or set `NORACU_CLICLICK` to its path |
+| `claude mcp add` fails with `Invalid environment variable format: noracu, …` | `-e` came before the server name and took the name as one more variable — put `-e NAME=value` right after `noracu` |
+| `claude mcp add` says a server named `noracu` already exists | An earlier install left its entry: `claude mcp remove noracu` (add `-s user` if it was added for all your projects), then add it again; in Claude Desktop's or Cursor's JSON, change the path in `args` |
+| `browser_launch` answers `browser_installing` the first time | Playwright's one-time Chromium download is under way — call it again in a minute; with `NORACU_DISABLE_AUTO_INSTALL=1`, run `npx playwright install chromium` |
+| A second `browser_launch` fails while Claude Desktop has two surfaces open | Claude Desktop can start one noracu process per surface, and they share `~/.noracu/browser-profile`: keep the browser open in one surface at a time |
+| Typed text comes out re-spaced ("no ra cu") | It went in as keystrokes (`mechanism: "physical"`, or a view that takes no accessibility text) while a CJK input method was on — use the default `mac_type`, or `mac_paste` |
+| `phone_*` (experimental, off by default) says `imctl_unavailable: no python3 with pyobjc was found` | Install PyObjC for a `python3` (`python3 -m pip install pyobjc-framework-Quartz pyobjc-framework-Vision pyobjc-framework-Cocoa`; Homebrew's python3 is the usual choice) or set `NORACU_PYTHON` — see [iphone.md](iphone.md) |
 
-Node 18 is rejected at startup — use Node ≥ 20. Claude Desktop may start one noracu process per surface (e.g. chat and a second surface); they share the browser profile, so launch the browser from only one at a time.
+## Update noracu
 
-Full worked examples: [docs/usage.md](usage.md).
+1. In the folder where you installed noracu:
+   ```bash
+   npm install noracu@latest
+   npx noracu --version
+   npx noracu doctor
+   ```
+2. Quit the MCP client completely (⌘Q) and reopen it, so the server restarts on the new code.
+3. Same install folder and same `node`: the client configuration needs no change. If either path changed, remove the
+   old entry first (in Claude Code: `claude mcp remove -s user noracu`), then add the configuration `npx noracu doctor`
+   prints.
+4. If Playwright's Chromium revision changed, the next `browser_launch` downloads it (with
+   `NORACU_DISABLE_AUTO_INSTALL=1`, run `npx playwright install chromium`).
+5. With the experimental XCUITest backend (`NORACU_PHONE_BACKEND=xcuitest`), `runner_version_mismatch` means the runner
+   on the phone is from another version: rebuild it with `npx noracu ios-setup` ([iphone.md](iphone.md)).
+
+## Uninstall noracu
+
+1. Remove the server entry (`claude mcp remove -s user noracu`, or delete `"noracu"` from
+   `claude_desktop_config.json` / `~/.cursor/mcp.json`) and restart the client. The Claude Desktop extension is
+   uninstalled in Claude Desktop's Settings → Extensions.
+2. In the install folder: `npm uninstall noracu`. Delete the folder itself only if it holds nothing else.
+3. Optional: remove `~/.noracu` (the browser profile, and an XCUITest runner build if you made one),
+   `~/Library/Caches/noracu` (the experimental Mirroring layer's screen-bounds cache), and — only if nothing else on
+   this Mac uses Playwright — `~/Library/Caches/ms-playwright`.
+4. Optional: in **System Settings → Privacy & Security**, under **Accessibility** and **Screen & System Audio
+   Recording**, turn off what you turned on for noracu if nothing else needs it: with Claude Desktop, the `node` of its
+   configuration, or **Claude Helper (Plugin)** for the extension; with Cursor or a terminal, that app.

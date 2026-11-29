@@ -1,7 +1,7 @@
 // The rules of scripts/check-pack.mjs (scripts/pack-rules.mjs), tried on lists of paths; and one run of the script
 // itself, started through a symlinked path: node test/check-pack-unit.mjs
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,6 +119,38 @@ check("a second README in the package folder is refused", verdict(full, ["README
   } catch (e) { out = String(e?.stdout ?? ""); }
   finally { rmSync(dir, { recursive: true, force: true }); }
   check("started through a symlinked path, check-pack.mjs still checks the pack", /^npm pack: \d+ files$/m.test(out));
+}
+
+// check-copy reads the CHANGELOG's top section, also once a release branch has named it: a comparison put there is
+// found, one in an older release's section is not (those record what was true when they shipped)
+{
+  const script = fileURLToPath(new URL("../scripts/check-copy.mjs", import.meta.url));
+  const run = (changelog) => {
+    const dir = mkdtempSync(join(tmpdir(), "noracu-copy-"));
+    try {
+      writeFileSync(join(dir, "CHANGELOG.md"), changelog);
+      execFileSync(process.execPath, [script], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      return { code: 0 };
+    } catch (e) { return { code: e.status, out: String(e?.stdout ?? "") }; }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const named = run("# Changelog\n\n## [0.9.1] — 2026-12-01\n\n- Faster than the old one.\n\n## [0.9.0] — 2026-11-01\n\n- Fine.\n");
+  const open = run("# Changelog\n\n## [Unreleased]\n\n- Faster than the old one.\n\n## [0.9.0] — 2026-11-01\n\n- Fine.\n");
+  const older = run("# Changelog\n\n## [0.9.1] — 2026-12-01\n\n- Fine.\n\n## [0.9.0] — 2026-11-01\n\n- Faster than the old one.\n");
+  check("check-copy reads the CHANGELOG's top section, named [Unreleased] or by its version, and leaves older sections alone",
+    named.code === 1 && /CHANGELOG\.md:5: a comparison/.test(named.out) && open.code === 1 && older.code === 0, JSON.stringify([named, open, older]));
+}
+
+// each CI workflow runs every test that test:ci runs (they list them one by one)
+{
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const scripts = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts;
+  const want = [...scripts["test:ci"].matchAll(/node (test\/[\w.-]+\.mjs)/g)].map((m) => m[1]);
+  for (const wf of [".github/workflows/ci.yml", ".gitea/workflows/ci.yml"]) {
+    const text = readFileSync(join(root, wf), "utf8");
+    const missing = want.filter((t) => !text.includes(`node ${t}`));
+    check(`${wf} runs every test of test:ci`, want.length >= 15 && missing.length === 0, `missing: ${missing.join(", ")}`);
+  }
 }
 
 console.log(process.exitCode ? "check-pack unit tests FAILED" : `check-pack unit tests passed (${n})`);

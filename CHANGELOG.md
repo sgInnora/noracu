@@ -1,5 +1,116 @@
 # Changelog
 
+## [0.3.3] — 2026-11-28
+
+- **A Claude Desktop extension.** `npm run build:mcpb` builds
+  `dist/noracu-<version>.mcpb`: the files the npm package ships, its locked
+  production dependencies, a `manifest.json` written from `package.json` and
+  the server's own tool list, and the icon. Its entry point is `src/mcpb-entry.js`, a
+  one-line file that loads the server: Claude Desktop's installer turned down
+  `src/server.mjs` with "requires a resolvable entry point". Installed, it
+  offers the Mac and browser layers (Claude Desktop runs it in its own
+  "Claude Helper (Plugin)" process, which needs Accessibility turned on for the
+  Mac layer: turning on Claude is not enough); its settings take the layers (add `iphone` for the experimental
+  iPhone layer), the iPhone backend and, for the XCUITest backend, the device.
+  It sets nothing else, so what the npm package leaves off
+  (`browser_evaluate`, a DevTools port, your own Chrome) stays off.
+- **The permissions go to what macOS counts.** Claude Desktop starts each
+  server as a process of its own, so macOS asks about the `node` in its
+  configuration, not about Claude Desktop. The README, `noracu doctor`,
+  troubleshooting and SECURITY.md say so; `mac_status`'s hint (now for
+  Screen Recording as well as Accessibility) and `permission_denied` name
+  the `node`, or "Claude Helper (Plugin)" for the
+  extension, when noracu runs under Claude Desktop; when the configuration
+  starts noracu through npx, a shell or a version manager, they name the
+  program Claude Desktop started, which is what macOS counts then.
+- **`mac_menu_command` says what to do when an item did nothing in an app
+  in the background.** A menu item that read as disabled and changed nothing
+  observable now gets a note to bring the app forward (`mac_app`, action
+  `activate`) and check before running the command again; an app in the
+  background may not act on its menu items at all.
+- **The pointer no longer counts as a window on top.** At times macOS draws
+  the mouse pointer as a window of its own; a click at the point where the
+  pointer rested was then refused as `occluded` by "Window Server". The check
+  that finds the window on top at a point now skips that window.
+- **phone_open checks that Spotlight's search field is empty before it
+  types.** Select-all and Delete once left the previous query in the field
+  (one try in eight on the device), and the app's name then went in after
+  it, so the app was not found. The field is now read after the clear: text
+  left there gets one more clear, and text still there after that stops the
+  open with `open_not_confirmed` before anything is typed or tapped. The
+  empty field is recognised by its English placeholder ("Search or Ask" at
+  the top of the screen, "Search" at the bottom); text left in a field at the
+  bottom may not be recognised (see known issues).
+- **`server/discover` gets a line in the log.** A client of MCP revision
+  2026-07-28 asks `server/discover` first. noracu speaks the `initialize`
+  handshake only (revisions 2024-11-05, 2025-06-18 and 2025-11-25), so it
+  still answers method not found, and a client that also speaks those goes
+  on with `initialize` as before; the first such request now also writes one
+  line to stderr saying so, which is where to look when a client that speaks
+  only 2026-07-28 does not connect.
+- **Errors open with their code and end with what to do.** Errors now read
+  `code: what happened — what to do`, name the call to make next and, from a
+  tool that sends input, end with `(delivery=…, retry=…)`. Argument errors
+  open with `invalid_args` (they opened with the tool's name); several
+  messages that had no code now open with the one the call log already used
+  (`profile_in_use`, `browser_unavailable`, `scroll_failed`,
+  `cliclick_unavailable`) or a new one (`session_active`: a browser session is
+  already open; `selector_not_found`: nothing matched `browser_read`'s selector
+  within 10 s); "imctl unavailable" is now `imctl_unavailable`; read-only
+  refusals open with `read_only`. `phone_open`'s `open_not_confirmed` from
+  before any tap now reports `retry=safe`.
+- **Refusals only the person can lift say so.** The stop file, app rules, a
+  broken approval file and the iPhone set-up and lock refusals tell the agent
+  to stop and tell the person, and not to retry, edit the file or work around
+  it; the stop-file answer no longer suggests removing the file. `user_active`
+  says to wait a few seconds and retry. Answers say "the person" where they
+  said "you".
+- **The initialize instructions cover only the layers that are on.** One line
+  per layer that is on; the split between `browser_*` (web pages) and `mac_*`
+  (apps, and a browser's own menus and dialogs) only when both are; repeat or
+  substitute an action only on `retry=safe`; and one line for the refusals
+  that mean stop and tell the person (`system_alert` only on the XCUITest
+  backend).
+- **Shorter tool descriptions that say what to choose by.** The default
+  configuration's 33 descriptions are 12,498 characters (19,060 in 0.3.2) and
+  its `tools/list` 25,708 (30,601); the iPhone tools' texts are 45% shorter,
+  each still opening with "EXPERIMENTAL.". A description names another layer's
+  tool only when that layer is on, and the browser ones give the typing path
+  (`browser_click` the field, then `browser_type`). What an error or result
+  says when it happens is left to it.
+- **21 arguments get a description.** Where the name does not give the unit,
+  range or coupling (`mac_click` x and y, the screenshot and snapshot ids,
+  `mac_screenshot` region, `browser_screenshot` clip and quality,
+  `browser_click` xy, `mac_drag` timings, `mac_wait` timeout_ms,
+  `mac_notifications` index, `mac_app` cdp_port, `mac_type` app), the input
+  schema now says it. Names, types and required arguments are unchanged.
+- **`--help`, `noracu doctor` and the start-up line say what noracu is.**
+  `noracu --help` opens with the one-line description and says the iPhone
+  layers are experimental and off by default; `noracu doctor` gives its
+  verdict under the checks ("Nothing is missing." or what to install) and
+  names Screen & System Audio Recording as macOS does; the start-up line names
+  the layers that are on. The docs write `npx noracu doctor`; the older dashed
+  spelling still works. `NORACU_READ_ONLY` set to anything but 1, ignored
+  before, now gets a warning line.
+- **A shorter README, and a full Chinese translation.** The quickstart is four
+  steps through `npx noracu doctor`; "How it behaves" and "What it does not
+  protect against" say what the defaults and switches do and do not do.
+  `docs/README.zh-CN.md` follows it section for section.
+- **One home per fact in the docs.** SECURITY.md opens with what noracu does
+  not filter, gives each default and switch a subsection, and numbers the
+  threats with anchors; `docs/iphone.md` holds everything about the
+  experimental iPhone backends; `docs/usage.md` has a delivery-and-retry
+  table, variables grouped by purpose and a fuller error reference, and its
+  old links to the Chrome, Electron, variables, errors and iPhone sections
+  still work; `docs/troubleshooting.md` covers hand-written configuration,
+  permissions, updating and uninstalling.
+- **The listings say the same thing.** The npm description and keywords, the
+  MCP Registry entry and its variable texts, and the extension's settings say
+  what noracu does and that the iPhone layers are experimental and off by
+  default; a `glama.json` names the maintainer account. CONTRIBUTING.md has
+  twelve writing rules, and `npm run check` also checks the public copy
+  (`scripts/check-copy.mjs`).
+
 ## [0.3.2] — 2026-11-19
 
 - **Orca gets no input by default.** Orca, an agent IDE whose terminals run a

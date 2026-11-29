@@ -118,13 +118,14 @@ export function gateActive() {
 export function stopFileBlocked() {
   const p = process.env.NORACU_STOP_FILE;
   if (p === undefined) return null;
-  if (!p.trim()) return "stop_check_error: NORACU_STOP_FILE is set but blank — remove it or give a path; nothing was sent (fail closed; delivery=not_delivered, retry=safe)";
+  if (!p.trim()) return "stop_check_error: NORACU_STOP_FILE is set but blank — stop and tell the person to give it a path or unset it; do not retry or work around it (delivery=not_delivered, retry=safe)";
   try {
     statSync(p);
-    return `user_stopped: ${p} exists — the person at the Mac stopped noracu's input; nothing was sent (delivery=not_delivered, retry=safe); remove the file to resume`;
+    // the file is the person's brake: the agent stops, says so, and leaves the file alone
+    return `user_stopped: the person at the Mac stopped noracu's input (${p.slice(0, 80)} exists) — stop and tell the person; do not remove that file, retry or work around it (delivery=not_delivered, retry=safe)`;
   } catch (e) {
     if (e && e.code === "ENOENT") return null;
-    return `stop_check_error: could not check ${p} (${e && e.code ? e.code : "unknown"}) — nothing was sent (fail closed; delivery=not_delivered, retry=safe)`;
+    return `stop_check_error: could not check ${p.slice(0, 80)} (${e && e.code ? e.code : "unknown"}) — stop and tell the person; do not retry or work around it (delivery=not_delivered, retry=safe)`;
   }
 }
 
@@ -139,7 +140,11 @@ function matches(pattern, bundleId, appName) {
 
 // a rule written as a bundle id ("com.apple.Terminal", "com.example.*"); anything else names apps by their name
 const byBundle = (p) => /^[\w*?-]+(\.[\w*?-]+)+$/.test(String(p).trim());
-const unnamed = (what) => ({ error: `input_denied: the name of the app that would receive the input could not be read, so ${what} cannot rule it out — nothing was sent (fail closed; delivery=not_delivered, retry=safe)` });
+// A refusal only the person can lift: what is wrong, then what the agent does.
+const PERSON = "stop and tell the person; do not retry or work around it (delivery=not_delivered, retry=safe)";
+const unnamed = (what) => ({ error: `input_denied: the name of the app that would receive the input could not be read, so ${what} cannot check it — ${PERSON}` });
+// a broken approval file: its path (cut to 80 characters) and what is wrong with it
+const broken = (code, file, what) => ({ error: `${code}: ${String(file).slice(0, 80)} ${what} — stop and tell the person to fix NORACU_APPROVAL_FILE; do not retry or work around it (delivery=not_delivered, retry=safe)` });
 
 // --- approval file (opt-in). Returns { verdict: "allow"|"ask"|"deny", reason } or { error } (fail closed). ---
 // needName: the app has a name to read (a Mac app). Without one, a rule that names apps cannot rule it out, so the
@@ -150,7 +155,7 @@ export function evaluateApproval({ bundleId, appName, needName = false } = {}) {
   // both; this keeps the module safe on its own)
   const bid = String(bundleId ?? "").trim(), name = String(appName ?? "").trim();
   if (!bid && (!name || gateActive())) {
-    return { error: `input_denied: the app that would receive the input ${name ? `("${name}") has no readable bundle id, so the deny list / approval file cannot rule it out` : "could not be identified"} — nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
+    return { error: `input_denied: the app that would receive the input ${name ? `("${name}") has no readable bundle id, so app rules cannot check it` : "could not be identified"} — ${PERSON}` };
   }
   const deny = denyList();
   // how many entries at the head of the list the user wrote (NORACU_DENY_APPS): those always win. The rest is the
@@ -159,18 +164,18 @@ export function evaluateApproval({ bundleId, appName, needName = false } = {}) {
   let byDefault = null;
   // the trimmed bundle id and name are what every rule is matched against, as they are what was checked above
   // (" com.apple.Terminal" was checked as known and then missed the deny list)
+  // the reason is read after the app's name ("Terminal" is …): which list named it, and for the default list what
+  // the person can do about it
   for (const [i, d] of deny.list.entries()) if (matches(d, bid, name)) {
-    // with a list of the user's own, say which of the two lists named the app
-    const src = deny.own === undefined ? deny.source : i < deny.own ? "NORACU_DENY_APPS" : "the default deny list (terminal apps and IDEs with a terminal)";
-    if (i < userCount) return { verdict: "deny", reason: `denied by ${src} ("${d}")` };
-    byDefault = { verdict: "deny", reason: `denied by ${src} ("${d}") — the person at the Mac can let this one app through by naming it exactly (no * or ?) under "allow" in an approval file (NORACU_APPROVAL_FILE)` };
+    if (i < userCount) return { verdict: "deny", reason: `on NORACU_DENY_APPS ("${d}")` };
+    byDefault = { verdict: "deny", reason: `on the default deny list of terminals and IDEs ("${d}"); the person can allow it by naming it exactly in an approval file` };
     break;
   }
   // the default list names some apps by name (editions and forks whose bundle id differs)
   if (needName && !name && !byDefault && deny.list.some((d) => !byBundle(d))) return unnamed("the deny list's entries that name apps");
   const file = process.env.NORACU_APPROVAL_FILE;
   if (file === undefined) return byDefault || { verdict: "allow" };
-  if (!file.trim()) return { error: "approval_file_error: NORACU_APPROVAL_FILE is set but blank — remove it or give a path; nothing was sent (fail closed; delivery=not_delivered, retry=safe)" };
+  if (!file.trim()) return { error: `approval_file_error: NORACU_APPROVAL_FILE is set but blank — stop and tell the person to give it a path or unset it; do not retry or work around it (delivery=not_delivered, retry=safe)` };
   let conf;
   let fd = null;
   try {
@@ -179,30 +184,30 @@ export function evaluateApproval({ bundleId, appName, needName = false } = {}) {
     // to it; the open descriptor is then refused as not a regular file
     fd = openSync(file, fsc.O_RDONLY | fsc.O_NOFOLLOW | fsc.O_NONBLOCK);
     const st = fstatSync(fd);
-    if (!st.isFile()) return { error: `approval_file_error: ${file} is not a regular file — nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
-    if (st.mode & 0o077) return { error: `approval_file_insecure: ${file} must be mode 0600 (is 0${(st.mode & 0o777).toString(8)}) — nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
-    if (st.uid !== process.getuid?.()) return { error: `approval_file_owner: ${file} is not owned by this user — nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
+    if (!st.isFile()) return broken("approval_file_error", file, "is not a regular file");
+    if (st.mode & 0o077) return broken("approval_file_insecure", file, `must be mode 0600 (it is 0${(st.mode & 0o777).toString(8)})`);
+    if (st.uid !== process.getuid?.()) return broken("approval_file_owner", file, "is not owned by this user");
     // a list of apps is small: a file over 64 KB is not read at all (it is read again before every input)
-    if (st.size > 65536) return { error: `approval_file_error: ${file} is larger than 64 KB — nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
+    if (st.size > 65536) return broken("approval_file_error", file, "is larger than 64 KB");
     const text = readFileSync(fd, "utf8");
     // JSON.parse's message quotes a piece of the file, and this answer goes to the agent: it is not passed on
     try { conf = JSON.parse(text); } catch {
-      return { error: `approval_file_error: ${file} is not valid JSON — NORACU_APPROVAL_FILE is set, so nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
+      return broken("approval_file_error", file, "is not valid JSON");
     }
   } catch (e) {
     const why = e && e.code === "ENOENT" ? "does not exist" : e && e.code === "ELOOP" ? "is a symlink" : `is unreadable or not JSON (${e && e.code ? e.code : String(e).slice(0, 80)})`;
-    return { error: `approval_file_error: ${file} ${why} — NORACU_APPROVAL_FILE is set, so nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
+    return broken("approval_file_error", file, why);
   } finally {
     if (fd !== null) try { closeSync(fd); } catch { /* already closed */ }
   }
-  if (!conf || typeof conf !== "object" || Array.isArray(conf)) return { error: `approval_file_error: ${file} must hold a JSON object — nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
+  if (!conf || typeof conf !== "object" || Array.isArray(conf)) return broken("approval_file_error", file, "must hold a JSON object");
   const unknown = Object.keys(conf).filter((k) => !["allow", "ask", "deny"].includes(k));
-  if (unknown.length) return { error: `approval_file_error: ${file} has unknown key(s) ${unknown.slice(0, 3).map((k) => JSON.stringify(k)).join(", ")} — only "allow", "ask" and "deny"; nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
-  for (const key of ["allow", "ask", "deny"]) if (conf[key] !== undefined && !Array.isArray(conf[key])) return { error: `approval_file_error: "${key}" must be an array — nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
+  if (unknown.length) return broken("approval_file_error", file, `has unknown key(s) ${unknown.slice(0, 3).map((k) => JSON.stringify(k).slice(0, 30)).join(", ")} (only "allow", "ask" and "deny")`);
+  for (const key of ["allow", "ask", "deny"]) if (conf[key] !== undefined && !Array.isArray(conf[key])) return broken("approval_file_error", file, `has "${key}" that is not an array`);
   // an empty or non-string pattern is a broken file, not a pattern
-  for (const key of ["allow", "ask", "deny"]) for (const p of conf[key] || []) if (typeof p !== "string" || !p.trim() || p.length > 200) return { error: `approval_file_error: "${key}" holds an empty or non-string pattern (${JSON.stringify(p)?.slice(0, 40)}) — nothing was sent (fail closed; delivery=not_delivered, retry=safe)` };
+  for (const key of ["allow", "ask", "deny"]) for (const p of conf[key] || []) if (typeof p !== "string" || !p.trim() || p.length > 200) return broken("approval_file_error", file, `has an empty or non-string pattern in "${key}" (${JSON.stringify(p)?.slice(0, 40)})`);
   if (needName && !name && [...(conf.deny || []), ...(conf.ask || [])].some((p) => !byBundle(p))) return unnamed(`the entries of ${file} that name apps`);
-  for (const d of conf.deny || []) if (matches(d, bid, name)) return { verdict: "deny", reason: `denied by approval file ("${d}")` };
+  for (const d of conf.deny || []) if (matches(d, bid, name)) return { verdict: "deny", reason: `denied by the approval file ("${d}")` };
   // on the default deny list: only an "allow" entry that names this app — its bundle id or its name, without a
   // wildcard — lets it through; "*" or "com.example.*" in "allow" does not open a terminal
   if (byDefault) {
@@ -210,9 +215,9 @@ export function evaluateApproval({ bundleId, appName, needName = false } = {}) {
     return byDefault;
   }
   for (const a of conf.ask || []) if (matches(a, bid, name)) {
-    return { verdict: "ask", reason: `approval_required: "${bundleId || appName}" is listed under "ask" in ${file} — the person at the Mac must move it to "allow" (noracu never edits this file); nothing was sent (delivery=not_delivered, retry=safe)` };
+    return { verdict: "ask", reason: `approval_required: "${bundleId || appName}" is listed under "ask" in the approval file — stop and tell the person, who decides by moving it to "allow"; do not edit the file, retry or work around it (delivery=not_delivered, retry=safe)` };
   }
   for (const a of conf.allow || []) if (matches(a, bid, name)) return { verdict: "allow", reason: `allowed by approval file ("${a}")` };
   // nothing matched: ask (an approval file that lists apps but not this one means "ask")
-  return { verdict: "ask", reason: `approval_required: ${file} lists apps but not "${bundleId || appName}" — add it to "allow" or "deny"; nothing was sent (delivery=not_delivered, retry=safe)` };
+  return { verdict: "ask", reason: `approval_required: "${bundleId || appName}" is not listed in the approval file — stop and tell the person, who decides by adding it to "allow" or "deny"; do not edit the file, retry or work around it (delivery=not_delivered, retry=safe)` };
 }

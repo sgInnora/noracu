@@ -698,6 +698,71 @@ def _top_field_lines(hits):
     return lines
 
 
+# The search field's own line in the top-field layout: read at ny 0.12–0.13 on the device (2026-11-08,
+# 2026-11-21). After a clear only a line at that height is taken for the field, and its placeholder for
+# an empty one; lines higher up in the zone are not the field.
+FIELD_LINE_MIN_NY = 0.09
+# The empty field's placeholder, English as the "Open" completion is: "Search or Ask" in the top-field
+# layout, "Search" in the bottom-field one (read there as "Q Search": the magnifier glyph in front taken
+# for a Q, as in the field echo above). "Search" counts in either.
+FIELD_PLACEHOLDERS = ("search or ask", "search")
+_MAGNIFIER_Q = re.compile(r"^q[\s.,:;·•]*")
+
+
+def _placeholder(text):
+    """``text`` (_norm_label'ed) is the empty field's placeholder, with or without the magnifier glyph
+    read as "Q" in front of it."""
+    return text in FIELD_PLACEHOLDERS or _MAGNIFIER_Q.sub("", text, count=1) in FIELD_PLACEHOLDERS
+
+
+def _field_left(hits):
+    """What Spotlight's search field still shows after a clear: [] when the placeholder is read in
+    the field of either layout — at the top field's height, or in the bottom field
+    (ny >= SEARCH_FIELD_NY) — or when no line is at the top field's height (no evidence either way);
+    otherwise the queries of the lines there. The bottom-field layout can have a section header at
+    that height (its Top Hit header was measured at ny ≈ 0.14), so its own field decides there."""
+    if any(h.ny >= SEARCH_FIELD_NY and _placeholder(_norm_label(h.text)) for h in hits):
+        return []
+    lines = [query for ny, query, _a in _top_field_lines(hits) if ny >= FIELD_LINE_MIN_NY]
+    if any(_placeholder(q) for q in lines):
+        return []
+    return [q for q in lines if q]
+
+
+def clear_search_field(*, clear=None, read_screen=None, sleep=time.sleep, settle_s: float = 0.3) -> bool:
+    """Empty Spotlight's search field, and check that it is empty.
+
+    Cmd+A + Delete (``clear``, default inp.clear_text) does not always empty it: on the device
+    (2026-11-21, once in eight tries) the previous query stayed, and the name typed next went in
+    after it. So the field is read after the clear. Its placeholder ("Search or Ask", or "Search"), or
+    no line at the field's height, counts as empty; any other text there gets one more clear, and text still
+    there after that one means the field could not be emptied: False. A read that fails is no
+    evidence (True, as before this check). The caller has made sure Spotlight is open
+    (open_spotlight_checked), so the clear can only land in its field — a second one as well.
+    ``read_screen`` defaults to vision.read_screen.
+    """
+    if clear is None:
+        clear = inp.clear_text
+    if read_screen is None:
+        read_screen = vision.read_screen
+
+    def left():
+        try:
+            return _field_left(read_screen())
+        except Exception as exc:
+            if not verify.is_capture_error(exc):
+                raise
+            return []
+
+    clear()
+    sleep(settle_s)
+    if not left():
+        return True
+    clear()
+    sleep(settle_s)
+    return not left()
+
+
 def _top_field_for(hits, name):
     """(ny, action) of the top search field when it shows ``name`` (exactly, after _norm_label),
     with or without a completion; None otherwise."""
@@ -810,7 +875,9 @@ def open_app(name: str, *, spotlight_open: bool = False,
 
     The search field is cleared (Cmd+A + Delete) before typing: iOS
     keeps the previous Spotlight query, so the new name would be
-    appended to it and no result row would match. Results are
+    appended to it and no result row would match. The field is read
+    back after the clear (clear_search_field): text that two clears
+    leave in it ends the open before typing (not_cleared). Results are
     then read up to twice (find_app_hit) because they can lag the
     keystrokes — or, when type_text did not see the paste arrive, once a
     second for up to OPEN_LATE_PASTE_S: once the search field shows
@@ -865,7 +932,10 @@ def open_app(name: str, *, spotlight_open: bool = False,
     off and nothing was tapped; Spotlight is left as it is — going Home
     would pull the mirror forward again); "clipboard_changed" (another app or
     device wrote the clipboard before ⌘V: nothing was pasted or tapped, the
-    new clipboard is left alone; back on the Home Screen); or
+    new clipboard is left alone; back on the Home Screen); "not_cleared"
+    (the search field still showed text after two clears, so the name
+    was not typed after it and nothing was tapped; back on the Home
+    Screen); or
     "spotlight_unavailable" (Spotlight could not be opened; nothing was
     typed or tapped).
 
@@ -893,7 +963,10 @@ def open_app(name: str, *, spotlight_open: bool = False,
         return ok
 
     if clear_text is None:
-        clear_text = inp.clear_text
+        # the field is read after the clear (clear_search_field), with the screen reader as it is
+        # here — not the wrapper below, whose reads count as evidence that the paste arrived
+        def clear_text(_read=read_screen):
+            return clear_search_field(read_screen=_read, sleep=sleep)
     pending: list = []
     if type_text is None:
         def type_text(text):
@@ -942,7 +1015,15 @@ def open_app(name: str, *, spotlight_open: bool = False,
         # NORACU_PHONE_TIMEOUT_MS, or a slow start) — do not clear or type at all
         tidy()
         return "deadline"
-    clear_text()  # iOS kept the last query; new input would append
+    # iOS kept the last query; new input would append. A clear that leaves text in the field (False)
+    # stops here: the name typed after that text would not be found
+    if clear_text() is False:
+        tidy()
+        return "not_cleared"
+    if out_of_time():
+        # reading the field after the clear can take the rest of the budget: nothing is typed then either
+        tidy()
+        return "deadline"
     sleep(0.3)
     try:
         typed = type_text(name)

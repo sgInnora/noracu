@@ -90,7 +90,7 @@ function rig({ env = {}, sbDenied = false } = {}) {
   const { s, t, phone } = rig(); t.xctestrun = null;
   const st = J(await s.status());
   const r = await s.snapshot({ bundle_id: SPRINGBOARD });
-  ok(st.setup.startsWith("missing") && r.error === `ios_setup_required: no runner build for this device — run: npx noracu ios-setup --team <TeamID> --udid ${UDID}` && t.starts === 0 && phone.log.length === 0 && t.xdir === `/x/${UDID}`, "no runner build: the answer is the command to run, and xcodebuild is not started", [st.setup, r.error]);
+  ok(st.setup.startsWith("missing") && r.error === `ios_setup_required: no runner build for this device — stop and tell the person to run: npx noracu ios-setup --team <TeamID> --udid ${UDID}` && t.starts === 0 && phone.log.length === 0 && t.xdir === `/x/${UDID}`, "no runner build: the answer is the command to run, and xcodebuild is not started", [st.setup, r.error]);
 }
 {
   const { s, t } = rig(); t.lock = { ok: true, locked: true };
@@ -124,7 +124,7 @@ function rig({ env = {}, sbDenied = false } = {}) {
 // ---------- snapshot ----------
 {
   const { s, t } = rig();
-  ok(/^bundle_id required/.test((await s.snapshot()).error) && t.starts === 0, "ios_snapshot with no app named and none launched asks for one");
+  ok(/^invalid_args: bundle_id is required/.test((await s.snapshot()).error) && t.starts === 0, "ios_snapshot with no app named and none launched asks for one");
   ok(/^app_not_running: .*call ios_launch first$/.test((await s.snapshot({ bundle_id: SETTINGS })).error), "a snapshot of an app that is not running says so (a read: no delivery wording)");
   await s.launch({ bundle_id: SETTINGS });
   const one = J(await s.snapshot());
@@ -210,7 +210,7 @@ function rig({ env = {}, sbDenied = false } = {}) {
   ok(rs.every((r) => /^device_locked/.test(r.error) && r.error.endsWith(NOT_SENT)) && phone.log.length === before && t.launches.length === launches, "the iPhone locked meanwhile: every input is refused and nothing reaches it", rs[0]);
   t.lock = { ok: false, error: "devicectl_timeout", message: "devicectl device info lockState gave no answer in 30000 ms" };
   const u = await s.tap({ x: 1, y: 1 });
-  ok(/^lock_unknown: .*fail closed/.test(u.error) && phone.log.length === before, "no answer about the lock: refused as well", u);
+  ok(/^lock_unknown: .*so it counts as locked — stop and tell the person/.test(u.error) && phone.log.length === before, "no answer about the lock: refused as well", u);
   ok((await s.snapshot()).text && (await s.screenshot()).image, "within a second of the last unlocked answer a read goes ahead (this rig's clock stands still)");
 }
 {
@@ -259,6 +259,13 @@ function rig({ env = {}, sbDenied = false } = {}) {
   t.onCall = null; t.stop = null;
   ok(stopped.error === "user_stopped: /tmp/stop exists — the person at the Mac stopped noracu's input; remove the file to resume (delivery=not_delivered, retry=safe)" && ops("tap").length === 0,
     "the stop file made while the iPhone is looked at before a tap: the tap is not sent, and the answer says so once", stopped);
+  // the stop file's own wording (src/approval.js) ends with its marker: the answer carries one marker, at the end
+  const NEW_STOP = "user_stopped: the person at the Mac stopped noracu's input (/tmp/stop exists) — stop and tell the person; do not remove that file, retry or work around it (delivery=not_delivered, retry=safe)";
+  t.onCall = (op) => { if (op === "front") t.stop = NEW_STOP; };
+  const stopped2 = await s.tap({ x: 200, y: 760 });
+  t.onCall = null; t.stop = null;
+  ok(stopped2.error === NEW_STOP && stopped2.error.split("(delivery=").length === 2 && ops("tap").length === 0,
+    "the stop file's own wording: the tap is not sent, and the answer is that wording with one marker", stopped2);
   t.onCall = (op) => { if (op === "front") { t.now += 1500; t.lock = { ok: true, locked: true }; } };
   const locked = await s.tap({ x: 200, y: 760 });
   t.onCall = null; t.lock = { ok: true, locked: false };
@@ -430,7 +437,7 @@ function rig({ env = {}, sbDenied = false } = {}) {
   ok(name.value === "" && name.placeholder === "Your name", "a field's placeholder is passed on as placeholder, not as its value", name);
   phone.typeInto = "name";
   const wrong = await s.type({ element_index: await idx("Search"), text: "hello" });
-  ok(/^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences but the field that was tapped was not seen to gain exactly that text \(/.test(wrong.error) && phone.name === "hello" && phone.search === "", "the text turned up in another field than the one tapped: not verified — and the result says where it looked (the tapped field), not that no field shows the text", wrong);
+  ok(/^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences, but the tapped field did not show exactly that text \(/.test(wrong.error) && phone.name === "hello" && phone.search === "", "the text turned up in another field than the one tapped: not verified — and the result says where it looked (the tapped field), not that no field shows the text", wrong);
   phone.typeInto = null;
   await s.tap({ bundle_id: SETTINGS, x: 20, y: 410 });
   const own = await s.type({ text: "world" });
@@ -452,7 +459,7 @@ function rig({ env = {}, sbDenied = false } = {}) {
   phone.extraField = false; phone.name = "";
   phone.afterType = () => { phone.extraField = true; phone.name = "other"; };
   const gone = await s.type({ text: "hello" });
-  ok(gone.error === `type_not_confirmed: 5 characters were typed in ${SETTINGS} but no text field was seen to gain exactly that text (autocorrection or a field that hides its value can cause this) — read the field (ios_snapshot) before typing again (delivery=unknown, retry=unsafe)`,
+  ok(gone.error === `type_not_confirmed: 5 characters were typed in ${SETTINGS}, but no text field showed exactly that text (autocorrection, or a hidden value) — check with ios_snapshot before typing again (delivery=unknown, retry=unsafe)`,
     "the fields changed between the two reads and none holds the text: not confirmed", gone);
   phone.typeInto = null; phone.cutValue = true;
   phone.afterType = () => { phone.cutValue = false; };
@@ -468,7 +475,7 @@ function rig({ env = {}, sbDenied = false } = {}) {
 }
 // app rules in force: no input that names com.apple.springboard goes out — not even one
 // tap on a button of a SpringBoard alert; ios_home still does, and input named for an app is not touched
-const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Home Screen\) is not sent while app rules are in force \(NORACU_APPROVAL_FILE or NORACU_DENY_APPS\) — not even one tap on a system prompt's button; open apps with ios_launch, go home with ios_home \(delivery=not_delivered, retry=safe\)$/;
+const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Home Screen\) is not sent while app rules are on \(NORACU_APPROVAL_FILE or NORACU_DENY_APPS\) — open apps with ios_launch, go home with ios_home \(delivery=not_delivered, retry=safe\)$/;
 {
   const { s, phone, ops } = rig({ sbDenied: true });
   await s.launch({ bundle_id: SETTINGS });
@@ -603,8 +610,8 @@ const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Hom
   const up = await s.tap({ x: 50, y: 50 });
   phone.refuseOnce = { op: "tap", error: "system_alert", message: "com.apple.springboard could not be read, so a system alert could not be ruled out" };
   const unk = await s.tap({ x: 50, y: 50 });
-  ok(/^system_alert: a system alert is up over the app — a system prompt is up on the iPhone; the person answers it there .*look at it with ios_screenshot to tell them what it asks /.test(up.error) && up.error.endsWith(NOT_SENT)
-    && /^system_alert: com\.apple\.springboard could not be read, so a system alert could not be ruled out — noracu could not tell whether a system prompt is up on the iPhone; look at it \(ios_screenshot\) before acting again/.test(unk.error) && !/the person answers it there/.test(unk.error) && unk.error.endsWith(NOT_SENT),
+  ok(/^system_alert: a system alert is up over the app — a system prompt is up on the iPhone: look at it with ios_screenshot, then stop and tell the person what it asks; only the person answers it /.test(up.error) && up.error.endsWith(NOT_SENT)
+    && /^system_alert: com\.apple\.springboard could not be read, so a system alert could not be ruled out — noracu could not tell whether a system prompt is up on the iPhone; look at it \(ios_screenshot\) before acting again/.test(unk.error) && !/only the person answers it/.test(unk.error) && unk.error.endsWith(NOT_SENT),
     "system_alert: the answer says a system prompt is up only when the runner saw one", [up.error, unk.error]);
 }
 
@@ -718,7 +725,7 @@ const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Hom
   const wifi = await idx("Wi-Fi");
   t.snapMs = 1500; t.lockSeq = [{ ok: true, locked: false }, { ok: true, locked: true }];   // unlocked at the gate; re-reading the app takes 1.5 s; locked by then
   const r = await s.tap({ element_index: wifi });
-  ok(r.error === `device_locked: the iPhone is locked — unlock it ${NOT_SENT}` && ops("tap").length === 0 && t.lockSeq.length === 0, "the iPhone is locked while the app is re-read: the lock is read again before the tap, and the tap is not sent", r);
+  ok(r.error === `device_locked: the iPhone is locked — stop and tell the person to unlock it ${NOT_SENT}` && ops("tap").length === 0 && t.lockSeq.length === 0, "the iPhone is locked while the app is re-read: the lock is read again before the tap, and the tap is not sent", r);
 }
 {
   const { s, t, ops, idx } = rig();
@@ -737,10 +744,10 @@ const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Hom
   t.now += 1500; t.lock = { ok: true, locked: true };
   const logged = phone.log.length;
   const rd = [await s.snapshot(), await s.screenshot()];
-  ok(rd.every((x) => x.error === "device_locked: the iPhone is locked — unlock it") && phone.log.length === logged && logged > seen, "a locked iPhone is not read: no snapshot and no screenshot reach the runner (its screen shows notifications)", rd);
+  ok(rd.every((x) => x.error === "device_locked: the iPhone is locked — stop and tell the person to unlock it") && phone.log.length === logged && logged > seen, "a locked iPhone is not read: no snapshot and no screenshot reach the runner (its screen shows notifications)", rd);
   t.lock = { ok: false, error: "devicectl_timeout", message: "no answer" };
   const un = await s.screenshot();
-  ok(/^lock_unknown: .*fail closed/.test(un.error) && phone.log.length === logged, "no answer about the lock: nothing is read either", un);
+  ok(/^lock_unknown: .*stop and tell the person to check the iPhone/.test(un.error) && phone.log.length === logged, "no answer about the lock: nothing is read either", un);
 }
 {
   const { s, t, ops, idx } = rig();
@@ -952,7 +959,7 @@ const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Hom
   phone.truncated = true; phone.autocorrect = true;
   phone.afterType = () => { phone.truncated = false; };
   const r = await s.type({ text: "hello" });
-  ok(/^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences but no text field was seen to gain exactly that text \(/.test(r.error) && r.error.endsWith("(delivery=unknown, retry=unsafe)") && phone.search === "Hello",
+  ok(/^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences, but no text field showed exactly that text \(/.test(r.error) && r.error.endsWith("(delivery=unknown, retry=unsafe)") && phone.search === "Hello",
     "the fields could not be read before typing, were read in full afterwards, and none holds the text: not confirmed", r);
   // … unless a field's value came back cut: the text may be past the cut, so nothing says it is missing
   phone.search = ""; phone.truncated = true;
@@ -1095,7 +1102,7 @@ const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Hom
   phone.truncated = true;
   phone.afterType = () => { phone.truncated = false; };
   const other = await s.type({ element_index: i, text: "Your name" });
-  ok(other.error === `type_not_confirmed: 9 characters were typed in ${SETTINGS} but the field that was tapped was not seen to gain exactly that text (autocorrection or a field that hides its value can cause this) — read the field (ios_snapshot) before typing again (delivery=unknown, retry=unsafe)`,
+  ok(other.error === `type_not_confirmed: 9 characters were typed in ${SETTINGS}, but the tapped field did not show exactly that text (autocorrection, or a hidden value) — check with ios_snapshot before typing again (delivery=unknown, retry=unsafe)`,
     "… another field's placeholder does not count for the tapped one: not confirmed, and the result names the field that was tapped", other);
 }
 {
@@ -1154,7 +1161,7 @@ const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Hom
   phone.autocorrect = true;
   phone.afterType = () => { phone.name = "x"; };
   const none = await s.type({ text: "hello" });
-  ok(/^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences but no text field was seen to gain exactly that text \(/.test(none.error) && phone.search === "Hello",
+  ok(/^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences, but no text field showed exactly that text \(/.test(none.error) && phone.search === "Hello",
     "two fields changed and neither holds the text: not confirmed", none);
   phone.autocorrect = false; phone.typeInto = "void"; phone.search = "Your name"; phone.name = "";
   const still = await s.type({ text: "Your name" });
@@ -1201,8 +1208,8 @@ const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Hom
 {
   // … and ios_type has one sentence per answer. The tapped field is the only one of its kind: it is judged,
   // whatever another field did in the same moment
-  const NOT_TAPPED = /^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences but the field that was tapped was not seen to gain exactly that text \(/;
-  const NO_FIELD = /^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences but no text field was seen to gain exactly that text \(/;
+  const NOT_TAPPED = /^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences, but the tapped field did not show exactly that text \(/;
+  const NO_FIELD = /^type_not_confirmed: 5 characters were typed in com\.apple\.Preferences, but no text field showed exactly that text \(/;
   const VERIFIED = /a text field shows them \(delivery=delivered_verified, retry=unsafe\)$/;
   const { s, phone, idx } = rig();
   phone.extraField = true;
@@ -1267,7 +1274,7 @@ const SB_RE = /^input_denied: input that names com\.apple\.springboard \(the Hom
 }
 {
   // … and ios_type: the tapped field, the only one of its kind, reads empty with the text as its placeholder
-  const notTapped = (n) => new RegExp(`^type_not_confirmed: ${n} characters were typed in com\\.apple\\.Preferences but the field that was tapped was not seen to gain exactly that text \\(`);
+  const notTapped = (n) => new RegExp(`^type_not_confirmed: ${n} characters were typed in com\\.apple\\.Preferences, but the tapped field did not show exactly that text \\(`);
   const { s, phone, idx } = rig();
   phone.extraField = true;
   await s.launch({ bundle_id: SETTINGS });

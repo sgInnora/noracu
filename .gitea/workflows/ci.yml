@@ -46,11 +46,14 @@ jobs:
         run: |
           node test/cli-unit.mjs
           node test/cli-no-cliclick.mjs
-      - name: "tools.md generator, package rules, documented error codes, runner source rules"
+      - name: "tools.md generator, package rules, documented error codes, error texts, runner source rules"
         run: |
           node test/gen-tools-unit.mjs
           node test/check-pack-unit.mjs
+          node test/mcpb-unit.mjs
           node test/docs-codes-unit.mjs
+          node test/error-texts.mjs
+          node test/error-literals-unit.mjs
           node test/ios-runner-rules.mjs
       - name: "iOS XCUITest backend client contract tests (fake runner, no iPhone, no Xcode)"
         run: node test/ios-xcuitest-unit.mjs

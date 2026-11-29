@@ -31,3 +31,26 @@ Recording permissions granted to your terminal, all checks run; prefix with
 - **Documentation is English** — README, `docs/`, commit messages, and tool
   descriptions in `src/server.mjs` (they are consumed by LLM clients).
 - Keep changes minimal and focused: one concern per PR.
+
+## Writing
+
+Everything noracu ships is read by people, by models, or by both. `node scripts/check-copy.mjs` checks the mechanical
+rules below; the rest is for review.
+
+1. English everywhere except `docs/README.zh-CN.md`. Chinese elsewhere only inside code examples that show IME-safe
+   typing (the text is data there).
+2. Docs speak to the reader as "you". Text an agent reads — tool descriptions, results, errors, the `initialize`
+   instructions — says "the person" for whoever is at the Mac.
+3. Present tense: say what happens.
+4. No comparisons with other tools and no superlatives ("the only", "the first", "best").
+5. No internal material: no review notes, internal paths, or names of reviewers and models.
+6. The iPhone layers are always "experimental and off by default".
+7. Tool names, error codes, and the delivery and refusal words (`delivered_verified`, `user_active`, …) are API: never
+   reword them in prose.
+8. A tool description keeps what changes how the call is made; what only matters once something fails belongs in
+   that error, which names the next call.
+9. Numbers carry their unit and scope (30 s, screen points, the device and date something was seen on).
+10. `npx noracu doctor` is the one spelling of the diagnostic command.
+11. One home per fact: link to it instead of repeating it (the README's Docs section maps the homes).
+12. An error reads `code: what happened — what to do (delivery=…, retry=…)` in at most 240 characters; a refusal only
+    the person can lift says to stop and tell the person (`test/error-literals-unit.mjs` checks the error literals in `src/`).

@@ -58,12 +58,12 @@ check("cli: the cliclick line says \"passes it as NORACU_CLICLICK\" exactly when
 
 const t = run(["doctor"]);
 check("cli: doctor's text names the permissions' owner and mac_status, and carries the configuration",
-  t.status === (d.problems.length ? 1 : 0) && /granted to the app that runs noracu/.test(t.stdout) && /mac_status/.test(t.stdout) && t.stdout.includes('"mcpServers"') && t.stdout.includes(SERVER), t.stdout.slice(0, 100));
+  t.status === (d.problems.length ? 1 : 0) && /go to what macOS sees running noracu/.test(t.stdout) && /the node in its configuration/.test(t.stdout) && /mac_status/.test(t.stdout) && t.stdout.includes('"mcpServers"') && t.stdout.includes(SERVER), t.stdout.slice(0, 100));
 
 const bad = run(["doctor", "--frobnicate"]);
 check("cli: an unknown doctor option exits 2 with a message", bad.status === 2 && /unknown option --frobnicate/.test(bad.stderr) && bad.stdout === "", JSON.stringify([bad.status, bad.stderr.slice(0, 60)]));
 
-// --doctor is the same command (the README's spelling)
+// --doctor is the same command (the spelling earlier versions documented)
 const dd = run(["--doctor", "--json"]);
 let ddj = null;
 try { ddj = JSON.parse(dd.stdout); } catch { /* reported below */ }
@@ -117,5 +117,80 @@ check("cli: doctor's text for NORACU_LAYERS=browser on another system asks for n
   /Nothing is missing/.test(tb) && !/brew install cliclick/.test(tb) && !/start the server with NORACU_LAYERS=browser/.test(tb)
     && /brew install cliclick/.test(td) && /start the server with NORACU_LAYERS=browser/.test(td),
   tb.split("\n").filter((l) => /cliclick|macOS|system/.test(l)).join(" | ").slice(0, 300));
+
+// --help: what noracu is in one line, the iPhone layers' standing in the next, and the commands (the --doctor
+// spelling still works and is not listed)
+const help = run(["--help"]).stdout.split("\n");
+check("cli: --help says what noracu is, then that the iPhone layers are experimental and off by default; --doctor is not listed, --help is",
+  help[0] === `noracu ${VERSION} — local MCP server: operates Mac apps and a browser, yields to keyboard/mouse, and reports delivery.`
+    && help[1] === "The iPhone layers (Mirroring and XCUITest) are experimental and off by default." && !help.join("\n").includes("--doctor") && /noracu --help/.test(help.join("\n")),
+  help.slice(0, 2).join(" | "));
+// doctor's text: the verdict right under the checks, the permission's name as macOS shows it, where the entry goes
+const dt = render(df), lines = dt.split("\n");
+const verdictAt = lines.findIndex((l) => /^(Nothing is missing\.|Missing)/.test(l)), permsAt = lines.findIndex((l) => l.startsWith("macOS permissions"));
+check("cli: doctor's verdict comes right under the checks, before the permissions and the configuration; a missing cliclick says the command",
+  verdictAt > 0 && verdictAt < permsAt && /brew install cliclick \(or set NORACU_CLICLICK\)/.test(lines.slice(verdictAt, verdictAt + 4).join("\n")), lines.slice(verdictAt, verdictAt + 3).join(" | "));
+check("cli: doctor names Screen & System Audio Recording, and says the entry goes under \"mcpServers\" and the client is quit and reopened",
+  /Screen & System Audio Recording/.test(dt) && /under "mcpServers", then quit and reopen the client/.test(dt), "");
+check("cli: doctor's layers row says the iPhone layers are experimental and off by default, and does not ask to turn them on",
+  /layers\s+mac,browser \(default; the iPhone layers are experimental and off by default\)/.test(dt) && !/turns the experimental iPhone layer on/.test(dt), lines.filter((l) => /layers/.test(l)).join(" | "));
+// with downloads off, a Chromium that is not there is missing (and only then)
+const noChrome = { exists: (p) => !/chrom/i.test(p) && existsSync(p) };
+const off = await collect({ ...process.env, NORACU_DISABLE_AUTO_INSTALL: "1", NORACU_LAYERS: "" }, noChrome);
+const on = await collect({ ...process.env, NORACU_DISABLE_AUTO_INSTALL: "", NORACU_LAYERS: "" }, noChrome);
+check("cli: with NORACU_DISABLE_AUTO_INSTALL=1 a missing Chromium is a problem (doctor exits 1); without it, it is not",
+  off.problems.some((p) => p.startsWith("Chromium:")) && !on.problems.some((p) => p.startsWith("Chromium:")) && /npx playwright install chromium/.test(render(off)), JSON.stringify([off.problems, on.problems]).slice(0, 300));
+// ios-setup --help: experimental and off by default, does not turn the layer on, names both settings
+const { USAGE } = await import("../src/ios-setup.js");
+check("cli: ios-setup --help says the iPhone layer is experimental and off by default, that the command does not enable it, and names NORACU_LAYERS and NORACU_PHONE_BACKEND",
+  /experimental and off by default/.test(USAGE) && /does not enable the iPhone layer/.test(USAGE) && /NORACU_LAYERS=mac,browser,iphone/.test(USAGE) && /NORACU_PHONE_BACKEND=xcuitest/.test(USAGE)
+    && /Requires Xcode/.test(USAGE) && /NORACU_IOS_RUNNER_DIR/.test(USAGE) && /--help/.test(USAGE) && /docs\/iphone\.md/.test(USAGE), USAGE.split("\n")[0]);
+
+// whom the person turns the permissions on for, by how noracu was started (mac_status's hint, permission_denied)
+const { grantTarget } = await import("../src/doctor.js");
+const gx = grantTarget("/Applications/Claude.app/Contents/Frameworks/Claude Helper (Plugin).app/Contents/MacOS/Claude Helper (Plugin)", "/Applications/Claude.app/Contents/MacOS/Claude");
+const gn = grantTarget("/opt/homebrew/bin/node", "/Applications/Claude.app/Contents/Helpers/disclaimer");
+const gc = grantTarget("/opt/homebrew/bin/node", "/Applications/Cursor.app/Contents/MacOS/Cursor");
+const gu = grantTarget("/usr/local/bin/node", "");
+check("cli: grantTarget names Claude Desktop's helper for its extension, the node for a server Claude Desktop starts, and the host app otherwise",
+  gx.kind === "extension" && gx.name === '"Claude Helper (Plugin)"' && gx.reopen === "Claude Desktop"
+  && gn.kind === "node" && gn.name === "node (/opt/homebrew/bin/node)" && gn.reopen === "Claude Desktop"
+  && gc.kind === "host" && gu.kind === "host" && /not node/.test(gc.name), JSON.stringify([gx, gn, gc.kind, gu.kind]));
+// started through npx, a shell or a version manager's shim: what Claude Desktop's launcher started is what macOS counts
+const LAUNCHER = "/Applications/Claude.app/Contents/Helpers/disclaimer";
+const gv = grantTarget("/Users/x/.volta/tools/image/node/24.11.0/bin/node", ["/bin/sh", "/Users/x/.volta/bin/volta-shim", LAUNCHER, "/Applications/Claude.app/Contents/MacOS/Claude"]);
+const gp = grantTarget("/opt/homebrew/Cellar/node/24.11.0/bin/node", ["/bin/sh", "/opt/homebrew/Cellar/node/24.11.0/bin/node", LAUNCHER]);
+const gd = grantTarget("/opt/homebrew/bin/node", [LAUNCHER, "/Applications/Claude.app/Contents/MacOS/Claude"]);
+const LONG = "/Users/someone-with-a-long-name/.local/share/mise/installs/node/24.11.0/bin/node";
+const gl = grantTarget(LONG, [LAUNCHER]);
+const gt = grantTarget("/opt/homebrew/bin/node", ["/bin/zsh", "/Applications/iTerm.app/Contents/MacOS/iTerm2"]);
+check("cli: grantTarget names what Claude Desktop's launcher started when npx, a shell or a shim sits between it and noracu, and shows the end of a long path",
+  gv.kind === "node" && gv.name === "volta-shim (/Users/x/.volta/bin/volta-shim)"
+  && gp.kind === "node" && gp.name === "node (/opt/homebrew/Cellar/node/24.11.0/bin/node)"
+  && gd.kind === "node" && gd.name === "node (/opt/homebrew/bin/node)"
+  && gl.kind === "node" && gl.name === `node (…${LONG.slice(-59)})` && gl.name.length === "node (".length + 60 + 1
+  && gt.kind === "host", JSON.stringify([gv.name, gp.name, gd.name, gl.name, gt.kind]));
+// mac_status's hint: every permission that is off, for what macOS counts
+const { permissionHint } = await import("../src/doctor.js");
+const hA = permissionHint(["Accessibility"], gc), hS = permissionHint(["Screen Recording"], gn);
+const hB = permissionHint(["Accessibility", "Screen Recording"], gx);
+check("cli: mac_status's hint names each permission that is off (Screen Recording too) and what to turn it on for",
+  hA === "the person grants Accessibility to the MCP host app (Claude Desktop, Cursor or the terminal — not to node), then quits and reopens the host"
+  && hS === "the person turns on Screen Recording for node (/opt/homebrew/bin/node) (Claude Desktop starts noracu with it as a process of its own; turning on Claude is not enough), then quits and reopens Claude Desktop"
+  && /^the person turns on Accessibility and Screen Recording for "Claude Helper \(Plugin\)" \(/.test(hB) && !/\byou\b/i.test(hA + hS + hB),
+  JSON.stringify([hA, hS, hB]));
+// permission_denied under Claude Desktop: what to turn on, stop, at most 240 characters with the code and the marker
+const { permissionDenied } = await import("../src/doctor.js");
+// a wrapper with a long file name: the name is cut, the text stays within 240 characters
+const gw = grantTarget("/opt/homebrew/bin/node", ["/bin/sh", `/opt/tools/${"a-very-long-wrapper-name-".repeat(4)}bin`, LAUNCHER]);
+// a program whose file name holds " (": named whole, not cut at the parenthesis
+const gq = grantTarget("/opt/homebrew/bin/node", ["/bin/sh", "/opt/tools/run (personal)", LAUNCHER]);
+const pds = [gx, gn, gl, gv, gw, gq].map((t) => `permission_denied: ${permissionDenied(t)} (delivery=not_delivered, retry=safe)`);
+check("cli: permission_denied under Claude Desktop names what to turn on, says to stop and tell the person, and stays within 240 characters",
+  pds.every((s) => s.length <= 240 && /— stop and tell the person to turn it on \(mac_status says which and where\)/.test(s) && !/\byou\b/i.test(s))
+  && pds[0].includes('off for "Claude Helper (Plugin)" —') && pds[1].includes("off for node —") && pds[2].includes("off for node —")
+  && pds[3].includes("off for volta-shim —") && pds[4].includes("off for a-very-long-wrapper-name-a-very… —")
+  && pds[5].includes("off for run (personal) —") && gq.name === "run (personal) (/opt/tools/run (personal))",
+  JSON.stringify(pds.map((s) => s.length)));
 
 done("cli unit");

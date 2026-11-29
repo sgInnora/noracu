@@ -2,7 +2,7 @@
 // they can be tried on lists of paths (test/check-pack-unit.mjs) while the script itself runs whenever it is started.
 // every module the server and the iPhone Mirroring driver load at run time is named: a file that is renamed or
 // left out of package.json's "files" fails here, not on a user's machine
-export const MUST = ["src/server.mjs", "src/mac-ax.js", "src/approval.js", "src/bg-inject.js", "src/doctor.js", "src/ios-xcuitest.js", "src/ios-session.js", "src/ios-setup.js", "README.md", "LICENSE",
+export const MUST = ["src/server.mjs", "src/mcpb-entry.js", "src/mac-ax.js", "src/approval.js", "src/bg-inject.js", "src/doctor.js", "src/ios-xcuitest.js", "src/ios-session.js", "src/ios-setup.js", "README.md", "LICENSE",
   "imctl/pyproject.toml", ...["__init__", "cli", "gestures", "input", "pointer", "screenrect", "verify", "vision", "window"].map((m) => `imctl/src/imctl/${m}.py`),
   "ios-runner/NoracuRunner.xcodeproj/project.pbxproj", "ios-runner/NoracuRunner.xcodeproj/xcshareddata/xcschemes/NoracuRunner.xcscheme",
   "ios-runner/NoracuRunnerUITests/NoracuRunner.swift", "ios-runner/NoracuRunnerUITests/RunnerServer.swift", "ios-runner/NoracuRunnerUITests/RunnerCommands.swift", "ios-runner/LICENSE", "docs/ios-runner-protocol.md"];

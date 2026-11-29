@@ -258,7 +258,7 @@ function appCandidates(spec) {
 function ambiguousApp(spec, hit) {
   const front = frontApp();
   const apps = hit.map(a => ({ pid: a.pid, name: a.name, bundle_id: a.bundle, frontmost: Boolean(front && front.pid === a.pid) }));
-  return notDelivered({ code: 'AMBIGUOUS_APP', message: `"${String(spec).slice(0, 80)}" names ${apps.length} running apps (${apps.map(x => `pid ${x.pid}${x.frontmost ? ', frontmost' : ''}`).join('; ')}) — nothing was done; name the one you mean as "pid:<number>" (mac_apps lists them)`, details: { apps } });
+  return notDelivered({ code: 'AMBIGUOUS_APP', message: `"${String(spec).slice(0, 80)}" names ${apps.length} running apps (${apps.map(x => `pid ${x.pid}${x.frontmost ? ', frontmost' : ''}`).join('; ')}) — nothing was done; name one of them as "pid:<number>" (mac_apps lists them)`, details: { apps } });
 }
 // One app, none (null), or — thrown, and answered by dispatch — the refusal for a name several apps share.
 function findApp(spec) {
@@ -1579,6 +1579,9 @@ function ncDrawnRects() {
 // what is under them. Notification Center's full-display overlay (shown with a banner or alert) is
 // skipped the same way except over a banner or alert frame (ncDrawnRects), or everywhere when those
 // frames cannot be told.
+// The pointer: at times the window server draws it as a window of its own ("Cursor", at the cursor level), and then
+// that window sits on the very point a click goes to. It never takes a click, so it never covers anything.
+const CURSOR_LAYER = 2147483630; // kCGCursorWindowLevel
 function cgTopAt(x, y) {
   const list = cast($.CGWindowListCopyWindowInfo((1 << 0) | (1 << 4), 0)); // on screen only, no desktop elements
   if (!list) return null;
@@ -1589,6 +1592,7 @@ function cgTopAt(x, y) {
     const layer = Number(g('kCGWindowLayer')), alpha = Number(g('kCGWindowAlpha'));
     const owner = String(g('kCGWindowOwnerName') || '');
     if (!(alpha > 0) || layer < 0) continue;
+    if (owner === 'Window Server' && layer === CURSOR_LAYER) continue;
     const b = d.objectForKey(ks('kCGWindowBounds'));
     if (!b || b.isNil()) continue;
     const [bx, by, bw, bh] = ['X', 'Y', 'Width', 'Height'].map(k => Number(b.objectForKey(ks(k)).js));
@@ -2805,7 +2809,7 @@ function opNotifications(req) {
     if (ncCenterOpen(appEl, clock)) {
       alreadyOpen = true;
     } else {
-      if (!clock) return fail(notDelivered({ code: 'ACTION_NOT_SUPPORTED', message: 'accessibility does not expose the menu-bar clock here, so Notification Center cannot be opened from noracu — open it yourself (click the clock) and list again; banners on screen are listed without it', details: { kind: 'open_center_unavailable' } }));
+      if (!clock) return fail(notDelivered({ code: 'ACTION_NOT_SUPPORTED', message: 'accessibility does not expose the menu-bar clock here, so Notification Center cannot be opened from noracu — ask the person to open it (click the clock), then list again; banners on screen are listed without it', details: { kind: 'open_center_unavailable' } }));
       if (perform(clock, 'AXPress') === 0) { opened = true; sleep(900); }
     }
   }
@@ -2986,9 +2990,19 @@ function opMenu(req) {
     if (d.verified && inputSince(pressedAt)) v.note = 'the focused element changed, but the keyboard or mouse was used meanwhile, so the change is not counted as the command\'s effect';
     else if (d.verified) { v.delivery = 'delivered_verified'; v.changed = d.changed; }
   }
-  if (!h.enabled && v.delivery !== 'delivered_verified') v.note = 'the item reported disabled (menus refresh that state lazily) and nothing observable changed';
+  const dn = disabledNote(h.enabled, v, app, frontApp());
+  if (dn) v.note = dn;
   if (e === -25204) { v.delivery = 'unknown'; v.note = 'the app did not answer in time (a modal menu or dialog may be open)'; }
   return v;
+}
+
+// A menu item that read as disabled and was pressed anyway: the note says so only when nothing else was noted and
+// nothing observable changed; an app in the background may not act on a menu item at all (TextEdit's View > Zoom Out,
+// 2026-11-25), so for one the note says to bring it forward.
+function disabledNote(enabled, v, app, front) {
+  if (enabled || v.delivery === 'delivered_verified' || v.note || (v.changed && v.changed.length)) return null;
+  return 'the item reported disabled (menus refresh that state lazily) and nothing observable changed'
+    + (front && front.pid !== app.pid ? ` — ${app.name} is in the background, where a menu item may not act; bring it forward (mac_app, action activate) and check before running the command again` : '');
 }
 
 // A named key (return, esc, tab, arrows, F-keys…) with optional modifiers, posted to the frontmost app at

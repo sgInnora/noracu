@@ -44,6 +44,9 @@ async function run(argv, { devices = [dev()], code = 0, output = "", xctestrun =
   const r = await run(["--team", TEAM]);
   const a = r.spawned[0];
   ok(r.rc === 0 && r.spawned.length === 1 && a[0] === "/usr/bin/xcodebuild" && a[1].includes(`DEVELOPMENT_TEAM=${TEAM}`) && a[1].includes("NORACU_BUNDLE_PREFIX=dev.noracu.abcde12345") && a[1].includes(join(r.home, ".noracu", "ios-runner", UDID)) && r.mode === 0o700 && /Built: \/x\/Build\/Products\/a\.xctestrun/.test(r.text) && /NORACU_PHONE_BACKEND=xcuitest/.test(r.text), "the one connected iPhone is built for, into a private folder of its own; the answer is the next step", [r.text, a[1]]);
+  // the iPhone layer is off unless NORACU_LAYERS names it: the backend setting alone lists no ios_* tool
+  ok(/Next: start the MCP server with NORACU_LAYERS=mac,browser,iphone and NORACU_PHONE_BACKEND=xcuitest /.test(r.text),
+    "the last line names both settings the server needs: the iphone layer and the xcuitest backend", r.text.split("\n").at(-1));
   const custom = mkdtempSync(join(tmpdir(), "noracu-setup-dir-"));
   const elsewhere = await run(["--team", TEAM], { env: { NORACU_IOS_RUNNER_DIR: custom } });
   ok(elsewhere.rc === 0 && elsewhere.spawned[0][1].includes(join(custom, UDID)) && elsewhere.mode === null, "NORACU_IOS_RUNNER_DIR moves the build to the folder the server will look in");

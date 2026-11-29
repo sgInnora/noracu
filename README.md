@@ -1,167 +1,141 @@
 # noracu
 
-**A local MCP server that lets an MCP client (Claude Desktop, Claude Code, Cursor, …) operate macOS apps
-and a browser by `element_index`, and says what each action did. No API key, no telemetry.**
+**A local MCP server that lets Claude Desktop, Claude Code, Cursor or any stdio MCP client operate macOS apps and a browser. It sends no Mac input while you use the keyboard or mouse, and it reports whether each input was delivered.**
+
+No API key, no telemetry. The iPhone layers are experimental and off by default.
+Requires Node.js 20+, and macOS 15+ for the Mac layer; the browser layer runs wherever Playwright does.
+Tested on one Apple silicon Mac on macOS 27.2, plus an install-and-read test on macOS 26.7.1 ([details](docs/known-issues.md#where-it-was-tested)).
+
+English · [简体中文](docs/README.zh-CN.md)
 
 [![npm](https://img.shields.io/npm/v/noracu.svg)](https://www.npmjs.com/package/noracu)
 [![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![sgInnora/noracu MCP server](https://glama.ai/mcp/servers/sgInnora/noracu/badges/score.svg)](https://glama.ai/mcp/servers/sgInnora/noracu)
 
-中文说明见 [docs/README.zh-CN.md](docs/README.zh-CN.md)。
+![noracu demo](https://github.com/sgInnora/noracu/releases/download/v0.3.3/noracu-demo.gif)
 
-![noracu demo](https://github.com/sgInnora/noracu/releases/download/v0.3.0/noracu-demo.gif)
-
-*In the person's own Chrome, noracu opens a tab, reads a number from the page and types it into a new note in Notes.
-Working in your own Chrome is opt-in — `NORACU_ALLOW_CHROME=1` and Chrome's remote-debugging switch
-([docs/usage.md](docs/usage.md), section 5b2); without them the browser layer uses a profile of its own.*
+*In noracu's own browser profile, the agent reads a number from a local demo page and types it into a new TextEdit document; when you move the mouse, Mac input returns `user_active` and types nothing until you stop.*
 
 ## What it does
 
-| Layer | Tools | Drives | Status |
-|---|---|---|---|
-| **Mac** | 20 (`mac_*`) | the macOS Accessibility API, cliclick, screencapture | stable |
-| **Browser** | 13 (`browser_*`) | Playwright — its own profile, or your Chrome (opt-in: `NORACU_ALLOW_CHROME=1` and Chrome's remote-debugging switch) | stable |
-| **iPhone** (Mirroring) | 14 (`phone_*`) | Apple's iPhone Mirroring, OCR on the Mac | experimental, off by default |
-| **iPhone** (XCUITest) | 9 (`ios_*`) | a UI-test runner on the phone, built with Xcode | experimental, off by default |
+- **Mac:** 20 `mac_*` tools read and operate apps through the Accessibility API; clicks, drags and keystrokes that need the real
+  pointer or keyboard use `cliclick`.
+- **Browser:** 13 `browser_*` tools drive Playwright in a profile of its own, or your own Chrome when you opt in.
+- **iPhone (experimental, off by default):** iPhone Mirroring (`phone_*`) or an Xcode UI-test runner on the phone (`ios_*`);
+  see [docs/iphone.md](docs/iphone.md).
 
-The agent takes a snapshot (an accessibility tree on the Mac, an ARIA tree in the browser), gets an indexed
-list of elements, and acts on an `element_index`. Screenshots are there when the tree is not enough.
+Observe an app or page, then act on an element by its `element_index` from that observation. The index is valid for 30 s, and noracu checks it again before acting.
+Every input reports `delivered_verified`, `delivered_unverified`, `not_delivered` or `unknown`, with `retry=safe` or `retry=unsafe`.
 
 ## Quickstart
 
-**1. Install** (Node ≥ 20; no postinstall script), in a folder you keep:
+### 1. Install
+
+In a folder you keep (noracu runs no install script):
 
 ```bash
-npm install noracu          # the server is node_modules/noracu/src/server.mjs
-brew install cliclick       # for physical Mac input (keys, drags, clicks that need the pointer)
-npx noracu --doctor         # checks this machine and prints the configuration for your client
+npm install noracu
+brew install cliclick   # for clicks, drags and keystrokes that need the real pointer or keyboard
+npx noracu doctor       # checks this Mac and prints your client configuration
 ```
 
-**2. Add it to your MCP client.** Paste what `--doctor` printed, rather than the lines below: it has this machine's
-absolute paths and points at the copy you just installed — one command for Claude Code (`-s user`: for all your
-projects), one JSON block for Claude Desktop and Cursor. Written by hand, it is the following.
+### 2. Configure your MCP client
 
-Claude Code, started from a terminal with Node on its `PATH`:
+Paste what `noracu doctor` printed: a `claude mcp add` command for Claude Code, or a JSON entry for Claude Desktop or Cursor, with
+this Mac's absolute paths. Quit the client completely (its menu-bar icon too) and reopen it. To write the entry by hand, see
+[docs/troubleshooting.md](docs/troubleshooting.md#configure-a-client-by-hand).
 
-```bash
-claude mcp add noracu -- npx -y noracu
-```
+### 3. Grant macOS permissions
 
-Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`) and Cursor
-(`~/.cursor/mcp.json`) are started from the Dock and do not see your shell `PATH`, so give absolute paths
-(`which node` prints the path of `node`):
+In System Settings → Privacy & Security, turn on **Accessibility** and **Screen & System Audio Recording** (macOS 27: **Device
+Control and Data Access**) for what runs noracu: with Claude Desktop, the `node` in your configuration (it starts each
+server as a process of its own); with Cursor, Cursor; with Claude Code, the terminal. Quit and reopen the client.
+`mac_status` reports both permissions and whether `cliclick` was found, and names what to turn on when one is off.
 
-```json
-{
-  "mcpServers": {
-    "noracu": {
-      "command": "/opt/homebrew/bin/node",
-      "args": ["/ABSOLUTE/PATH/TO/node_modules/noracu/src/server.mjs"]
-    }
-  }
-}
-```
+### 4. Try it
 
-Quit the client completely (menu-bar icon included) and open it again.
-
-Upgrading from an earlier install? `claude mcp add` refuses a name that is taken: run `claude mcp remove noracu`
-first (with `-s user` if it was added for all your projects). In a JSON config, change the path in `args`.
-
-**3. Grant permissions to the client app, not to `node`.** System Settings → Privacy & Security →
-**Accessibility** and **Screen Recording** (on macOS 15 and later: **Screen & System Audio Recording**) → turn
-on Claude Desktop, Cursor or your terminal. Quit and reopen the client once more.
-
-**4. Check.** Call `mac_status`: it says whether the client has both permissions and whether cliclick was
-found. Then call `mac_ax_state` with Finder in front (or with `app: "Finder"`) — an indexed tree comes back. That is the sign that it works;
-a click comes after it. In the browser: `browser_launch` → `browser_navigate` → `browser_snapshot` →
-`browser_click` with an `element_index`.
-
-**5. Try it.** Three things to ask your client, each of which only reads:
-
-- "Call noracu's `mac_status` and tell me what is missing."
+- "Call noracu's mac_status and tell me what is missing."
 - "With noracu, read the Finder window in front and list what is in it."
-- "With noracu, open example.com in the browser and tell me the page's heading."
-
-Something does not work? See [docs/troubleshooting.md](docs/troubleshooting.md). Still stuck, or an app that noracu
-reads or operates badly? [Report a bug](https://github.com/sgInnora/noracu/issues/new?template=bug.yml) or [report an app](https://github.com/sgInnora/noracu/issues/new?template=app-report.yml) — neither needs a clone.
+- "With noracu, open example.com in the browser and tell me what the page says." The first launch downloads Chromium and may
+  answer `browser_installing`; ask again in a minute.
 
 ## How it behaves
 
-- **Acts on elements, not pixels.** An `element_index` names an element of the last snapshot for 30 s. Before
-  an action the element is identified again; one that is gone or changed answers `element_no_longer_valid`.
-- **Says what happened.** Every input result carries `delivered_verified` (a change was seen),
-  `delivered_unverified`, `not_delivered` or `unknown`, and whether a retry is safe.
-- **The person at the Mac goes first.** If the keyboard or mouse was used in the last 2 s, Mac and iPhone
-  input waits out the rest of those 2 s once; if they are still using it then, the call answers `user_active`
-  and sends nothing. `NORACU_USER_IDLE_S=0` turns this off.
-- **Switches that stay off.** `NORACU_READ_ONLY=1` allows observation and nothing else; while the file named
-  by `NORACU_STOP_FILE` exists no input is sent; `NORACU_DENY_APPS` and `NORACU_APPROVAL_FILE` say which apps
-  may receive input (terminals and IDEs are refused by default); running scripts in a page and `file://`
-  pages are off by default.
-- **One read sets a flag.** Reading an Electron or Chromium app (`mac_ax_state`, `mac_find`) tries to turn on its
-  web accessibility (`AXManualAccessibility`) so that its pages appear in the tree — Electron apps take it, Google
-  Chrome refuses it; `web_accessibility: false` or `NORACU_READ_ONLY=1` leaves it alone.
-- **Stays on this machine.** It uses the browser profile and the Mac apps you are signed in to. noracu makes
-  no network calls of its own apart from Playwright's one-time Chromium download. Your client still sends
-  what the tools return — text, screenshots — to the model it uses.
-
-![The person at the Mac goes first](https://github.com/sgInnora/noracu/releases/download/v0.3.0/noracu-person-goes-first.gif)
-
-*While the mouse is in use each call answers `user_active` and nothing is typed; 2 s after it stops, typing goes on.*
+- **Stale targets and covered physical clicks get nothing.** An expired or changed `element_index` returns
+  `element_no_longer_valid`; a physical Mac click or drag on a covered target returns `occluded`. Nothing is sent in either case.
+- **Read `retry` before repeating a call.** `retry=safe` means repeating it is safe; with `retry=unsafe` part or all of the input
+  may have gone out, so observe again first.
+- **The person at the Mac goes first.** If the keyboard or mouse was used in the last 2 s, `mac_*` input (and Mirroring `phone_*`
+  input, experimental and off by default) waits out those 2 s once and, if you are still using them, returns `user_active` with
+  nothing sent. `browser_*` and `ios_*` input do not wait. `NORACU_USER_IDLE_S=0` turns the wait off.
+- **Read-only mode.** `NORACU_READ_ONLY=1` refuses all input, `browser_tabs`, and the clipboard and notification reads; standalone
+  `browser_launch` and `browser_navigate` still work, so a page still loads.
+- **Stop file.** While the file named by `NORACU_STOP_FILE` exists, every input tool, the browser's included, returns
+  `user_stopped` and sends nothing; delete the file to resume.
+- **Common terminals and IDEs are refused by default.** Input to them (terminals, and IDEs with a built-in terminal) returns
+  `input_denied`; `NORACU_DENY_APPS` changes the list, and `NORACU_APPROVAL_FILE` adds allow / ask / deny rules (`approval_required`).
+- **Page scripts and `file://` are off by default.** `browser_evaluate` returns `eval_disabled` unless `NORACU_ENABLE_EVAL=1`;
+  `file://` pages need `NORACU_ALLOW_FILE_URL=1`.
+- **One read can set a flag.** `mac_ax_state` and `mac_find` try to set `AXManualAccessibility` on Electron and Chromium apps so
+  their pages show in the tree (Google Chrome refuses it); `web_accessibility: false` or read-only mode leaves it alone.
+- **Local, no telemetry.** noracu makes no internet connections of its own at run time except Playwright's one-time Chromium
+  download (`NORACU_DISABLE_AUTO_INSTALL=1` turns it off). Pages make their own; your MCP client sends tool results, text and
+  screenshots included, to its model.
 
 ## What it does not protect against
 
-- **Deceptive content.** Text on screen, accessibility names and page content reach your model as they are.
-  noracu does not detect a fake dialog or a prompt injection; what the model does with them is decided in the
-  client. Start with `NORACU_READ_ONLY=1`, and keep the client's approval prompts on for input tools.
-- **There is no sandbox.** noracu acts with the privileges of your MCP client, in your logged-in apps.
-- **App rules judge input.** The deny list and the approval file do not stop `mac_app` from launching,
-  activating or quitting a listed app, or `mac_window` from moving its windows.
-- **Electron and Chromium apps** do not take background clicks, so a physical click there moves the pointer.
-  Their pages can be driven through a DevTools port instead (`cdp_port`, see [docs/usage.md](docs/usage.md)).
-- **The iPhone layers are experimental**, with limits of their own — see [docs/iphone.md](docs/iphone.md).
+- **Deceptive content.** Screen text, accessibility labels, OCR and pages reach your model unfiltered; noracu does not detect
+  prompt injection or fake dialogs. Start with `NORACU_READ_ONLY=1` and keep your client's approval prompts on.
+- **No sandbox, no screen redaction.** noracu acts with your MCP client's privileges in signed-in apps; visible secrets, codes and
+  banners reach the model; macOS privacy-consent and administrator dialogs are not recognized; noracu does not restrict the host's
+  own shell or file tools.
+- **Actions you may not see.** Accessibility actions and background clicks do not move the pointer (`NORACU_NO_BGPOST=1` turns
+  background clicks off); physical clicks in Electron and Chromium apps move the real pointer unless driven through `cdp_port`
+  ([docs/usage.md](docs/usage.md#electron-over-devtools)).
+- **App rules judge input only.** The deny list and the approval file do not stop `mac_app` launching, activating or quitting an
+  app (a `cdp_port` launch excepted) or `mac_window` moving windows.
+- **The iPhone layers (experimental, off by default).** What the phone shows (notifications, messages, codes) reaches the model;
+  some iOS apps react to each Mirroring capture as to a screenshot; XCUITest needs an unlocked phone. See [docs/iphone.md](docs/iphone.md).
 
-The full list of defaults, switches and known gaps is in [SECURITY.md](SECURITY.md). What is known not to work —
-an app's windows on another Space cannot be read, for one — and what was changed without a new run on a real
-machine is in [docs/known-issues.md](docs/known-issues.md).
+See [SECURITY.md](SECURITY.md) for every default and switch, the [threat model](SECURITY.md#threat-model) and private reporting;
+[docs/known-issues.md](docs/known-issues.md) lists known limits.
 
 ## Non-goals
 
-- No model inside: noracu observes and acts, your MCP client decides.
-- The Mac layer is for macOS; there is no Windows or Linux desktop layer.
-- No hosted service, and no claims about other tools that were not measured.
-- No arbitrary code execution unless you switch it on (`NORACU_ENABLE_EVAL=1`).
+- No model inside: noracu observes and acts; your MCP client decides.
+- No Windows or Linux desktop layer.
+- No hosted service or account.
+- No shell tool.
 
 ## Docs
 
-- [docs/usage.md](docs/usage.md) — walkthroughs for each layer, environment variables, error reference
-- [docs/tools.md](docs/tools.md) — every tool and its arguments (generated from the running server)
-- [docs/troubleshooting.md](docs/troubleshooting.md) — install and permission problems
-- [docs/iphone.md](docs/iphone.md) — the two iPhone backends: setup, requirements, limits
-- [docs/known-issues.md](docs/known-issues.md) — what does not work, and what has not been re-tested on a real machine
-- [docs/apps.md](docs/apps.md) — the apps noracu was run against, and how to report one more
-- [docs/architecture.md](docs/architecture.md) — how the server, the Mac engine and the drivers fit together
-- [SECURITY.md](SECURITY.md) — what noracu can reach, defaults and switches, threat model, reporting
+- [docs/usage.md](docs/usage.md): walkthroughs, environment variables, error reference
+- [docs/tools.md](docs/tools.md): every tool and argument, generated from the server
+- [docs/troubleshooting.md](docs/troubleshooting.md): hand-written configuration, upgrades, permission problems
+- [docs/iphone.md](docs/iphone.md): setup and limits of the experimental, off-by-default iPhone backends
+- [docs/known-issues.md](docs/known-issues.md): known limits and changes not re-tested on a real machine
+- [docs/apps.md](docs/apps.md): apps noracu was run against, and how to report another
+- [docs/architecture.md](docs/architecture.md): how the server, the Mac engine and the drivers fit together
+- [SECURITY.md](SECURITY.md): defaults, switches, threat model, private reporting
 
 ## Roadmap
 
-- Act vocabulary (browser): `hover`, `set_value`, `wait_for`
-- Smaller results: a default snapshot of a Finder window is about 24 KB and `skeleton` saves nothing there
-  (measured 2026-11-17, macOS 27.2) — frames on request and shorter action lists come first
-- Reading an app's windows on another Space without moving the person's desktop there
-- Open Notification Center's history when the menu-bar clock is not exposed to accessibility
-- iPhone: `element_index` over OCR regions, re-checking the text before a tap
+Areas being considered, not commitments:
+
+- Browser actions: `hover`, `set_value`, `wait_for`.
+- Smaller Mac observations: element frames on request, shorter action lists.
+- Reading an app's windows on another Space without switching to it.
+- Opening Notification Center history when the menu-bar clock is not exposed to accessibility.
+- iPhone Mirroring (experimental, off by default): `element_index` over OCR regions, with the text checked again before a tap.
 
 ## Maintenance
 
-Solo-maintained, no SLA. macOS 15+ for the Mac layer; the iPhone Mirroring layer also needs Apple silicon or
-a T2 Mac, iOS 18+ and iPhone Mirroring (not available in the EU); the browser layer runs wherever Playwright
-does. It is device-tested only on Apple silicon Macs running macOS 27
-([docs/known-issues.md](docs/known-issues.md) says what that leaves untested). Bug reports with the tool name and the
-steps are the most useful thing you can send — the [issue forms](https://github.com/sgInnora/noracu/issues/new/choose)
-ask for exactly that.
+Solo-maintained, no SLA. A useful report holds the summary line of `npx noracu doctor`, the tool name and the exact steps:
+[report a bug](https://github.com/sgInnora/noracu/issues/new?template=bug.yml) or
+[an app or site](https://github.com/sgInnora/noracu/issues/new?template=app-report.yml); no clone needed.
+Report security issues privately ([how](SECURITY.md#reporting-a-vulnerability)).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

@@ -71,8 +71,8 @@ const tools = [...mirror.tools, ...xcuitest.tools.filter((t) => t.name.startsWit
 const layers = [
   { prefix: "mac_", title: "Mac layer (computer-use)", note: "macOS Accessibility API (src/mac-ax.js) · cliclick · screencapture" },
   { prefix: "browser_", title: "Browser layer (browser-use)", note: "Playwright" },
-  { prefix: "phone_", title: "iPhone layer (device-use)", note: "listed when NORACU_LAYERS includes iphone (off by default) · imctl / iPhone Mirroring — the default iPhone backend" },
-  { prefix: "ios_", title: "iPhone layer, XCUITest backend (device-use)", note: "listed instead of the phone_* tools when NORACU_LAYERS includes iphone and NORACU_PHONE_BACKEND=xcuitest · a UI-test runner on the phone (ios-runner/) · devicectl" },
+  { prefix: "phone_", title: "iPhone layer (device-use; experimental, off by default)", note: "listed when NORACU_LAYERS includes iphone (off by default) · imctl / iPhone Mirroring — the default iPhone backend" },
+  { prefix: "ios_", title: "iPhone layer, XCUITest backend (device-use; experimental, off by default)", note: "listed instead of the phone_* tools when NORACU_LAYERS includes iphone and NORACU_PHONE_BACKEND=xcuitest · a UI-test runner on the phone (ios-runner/) · devicectl" },
 ];
 
 function argsCell(schema) {
@@ -90,7 +90,7 @@ function argsCell(schema) {
 const hintsCell = (a = {}) => [["readOnlyHint", "R"], ["destructiveHint", "D"], ["idempotentHint", "I"], ["openWorldHint", "O"]]
   .map(([k, c]) => (a[k] === true ? c : a[k] === false ? "–" : "?")).join(" ");
 
-let md = `# Tool reference\n\n> Auto-generated from the running server (\`node scripts/gen-tools.mjs\`) — always in sync with the implementation. Hints are the four MCP tool annotations each tool reports — R read-only, D destructive, I idempotent, O open-world, – false — hints for the client, not permissions.\n> noracu v${version} · ${mirror.tools.filter((t) => /^(mac|browser)_/.test(t.name)).length} tools listed by default (the Mac and browser layers; NORACU_LAYERS unset), ${mirror.tools.length} with NORACU_LAYERS=mac,browser,iphone (iPhone Mirroring backend), ${xcuitest.tools.length} with NORACU_PHONE_BACKEND=xcuitest as well (the ios_* group replaces phone_*)\n\n`;
+let md = `# Tool reference\n\n> Auto-generated from the running server (\`node scripts/gen-tools.mjs\`) — always in sync with the implementation. Hints are the four MCP tool annotations each tool reports — R read-only, D destructive, I idempotent, O open-world, – false — hints for the client, not permissions.\n> noracu v${version} · ${mirror.tools.filter((t) => /^(mac|browser)_/.test(t.name)).length} tools listed by default (the Mac and browser layers; NORACU_LAYERS unset), ${mirror.tools.length} with NORACU_LAYERS=mac,browser,iphone (the iPhone layer, experimental and off by default, on its iPhone Mirroring backend), ${xcuitest.tools.length} with NORACU_PHONE_BACKEND=xcuitest as well (the ios_* group replaces phone_*)\n\n`;
 for (const L of layers) {
   const ts = tools.filter(t => t.name.startsWith(L.prefix));
   if (!ts.length) continue;

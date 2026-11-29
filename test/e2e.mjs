@@ -88,7 +88,7 @@ function skipLocal(...names) { for (const n of names) { results.push({ name: n, 
 function checkPhone(name, result, cond, detail = "") {
   if (CI) { results.push({ name, pass: true }); console.log(`⏭ ${name} | skipped (CI)`); return; }
   const txt = String(result?.content?.[0]?.text || "");
-  if (result?.isError && /imctl unavailable|No module named/.test(txt)) {
+  if (result?.isError && /imctl[_ ]unavailable|No module named/.test(txt)) {
     results.push({ name, pass: true }); console.log(`⏭ ${name} | skipped (imctl unavailable: ${txt.slice(0, 60)})`); return;
   }
   check(name, cond, detail);
@@ -147,6 +147,38 @@ check("initialize 带使用说明 instructions", typeof init.result?.instruction
   for (const v of ["2024-11-05", "2025-06-18", "2025-11-25", "2025-03-26", "2099-01-01", "1999-01-01", undefined, 20251125]) got.push(await ver(v));
   check("initialize: 2024-11-05, 2025-06-18 and 2025-11-25 are answered as asked; 2025-03-26 (it needs batches) gets 2024-11-05; anything else gets the latest",
     JSON.stringify(got) === JSON.stringify(["2024-11-05", "2025-06-18", "2025-11-25", "2024-11-05", "2025-11-25", "2025-11-25", "2025-11-25", "2025-11-25"]), JSON.stringify(got));
+}
+
+// a client of revision 2026-07-28 asks server/discover first: method not found — so a client that also speaks the
+// earlier revisions goes on with initialize — and one line in the server's log says why, once per process
+{
+  const p = spawn("node", [new URL("../src/server.mjs", import.meta.url).pathname], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env } });
+  let out = "", err = "";
+  p.stderr.on("data", (d) => { err += d; });
+  const answers = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), 10000);
+    p.stdout.on("data", (d) => {
+      out += d;
+      const got = out.split("\n").filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return null; } });
+      if (got.length >= 3) { clearTimeout(timer); resolve(got); }
+    });
+    for (const [id, method] of [[1, "server/discover"], [2, "server/discover"], [3, "initialize"]]) {
+      p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params: method === "initialize" ? { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "discover" } } : {} }) + "\n");
+    }
+  });
+  // the log is another pipe than the answers: the server is let go (its input closed) and everything it wrote
+  // there is read before the lines are counted, so a second line would be counted too
+  const closed = new Promise((r) => p.once("close", r));
+  p.stdin.end();
+  let timer;
+  const ended = await Promise.race([closed.then(() => true), new Promise((r) => { timer = setTimeout(() => r(false), 8000); })]);
+  clearTimeout(timer);
+  if (!ended) { p.kill("SIGKILL"); await closed; }
+  const notes = err.split("\n").filter((l) => l.includes("server/discover"));
+  check("server/discover: method not found both times, then initialize is answered; one line in the server's log names the handshake it speaks",
+    answers && answers[0]?.error?.code === -32601 && answers[1]?.error?.code === -32601 && answers[2]?.result?.protocolVersion === "2025-11-25"
+      && notes.length === 1 && notes[0].includes("initialize handshake only (2024-11-05, 2025-06-18, 2025-11-25)"),
+    JSON.stringify({ answers: answers?.map((a) => a?.error?.code ?? a?.result?.protocolVersion), notes }));
 }
 
 // 2. tools/list
@@ -280,8 +312,103 @@ check("0.2.5 hints：反例抽查",
   const server = new URL("../src/server.mjs", import.meta.url).pathname;
   const bad = ["ipone", "mac,phone", ",", "all"].map((v) => spawnSync("node", [server], { input: "", encoding: "utf8", timeout: 15000, env: { ...process.env, NORACU_LAYERS: v } }));
   check("NORACU_LAYERS 层名写错（ipone / mac,phone / , / all）→ 不启动：exit 2、stderr 说明可用的三个名字、stdout 无输出",
-    bad.every((r) => r.status === 2 && /NORACU_LAYERS="[^"]*" is not valid: use a comma-separated list of mac, browser, iphone/.test(r.stderr) && /not starting/.test(r.stderr) && r.stdout === ""),
+    bad.every((r) => r.status === 2 && /NORACU_LAYERS="[^"]*" is not valid: .* — use a comma-separated list of mac, browser, iphone/.test(r.stderr) && /not starting/.test(r.stderr) && r.stdout === ""),
     bad.map((r) => r.status).join(","));
+  // The start-up line (stderr): the layers that are on; the iPhone backend only when that layer is on; read-only mode.
+  // A NORACU_READ_ONLY other than "1" turns nothing on, and the server says so once.
+  const started = (env) => String(spawnSync("node", [server], { input: "", encoding: "utf8", timeout: 15000, env: { ...process.env, NORACU_LAYERS: "", NORACU_PHONE_BACKEND: "", NORACU_READ_ONLY: "", ...env } }).stderr)
+    .split("\n").filter((l) => l.startsWith("[noracu] ")).join("\n");
+  const lines = {
+    def: started({}), sub: started({ NORACU_LAYERS: "browser" }), mirror: started({ NORACU_LAYERS: "mac,browser,iphone" }),
+    xc: started({ NORACU_LAYERS: "mac,browser,iphone", NORACU_PHONE_BACKEND: "xcuitest" }), ro: started({ NORACU_READ_ONLY: "1" }), roTrue: started({ NORACU_READ_ONLY: "true" }),
+  };
+  const DEF = "[noracu] ready — layers: mac, browser (default); iPhone layer off by default (experimental)";
+  check("start-up line: the default layers and the iPhone layer off; a chosen subset; the iPhone backend only with the iPhone layer; read-only; a NORACU_READ_ONLY that is not 1 is said once",
+    lines.def === DEF && lines.sub === "[noracu] ready — layers: browser"
+      && lines.mirror === "[noracu] ready — layers: mac, browser, iphone (iPhone backend: mirror; experimental)"
+      && lines.xc === "[noracu] ready — layers: mac, browser, iphone (iPhone backend: xcuitest; experimental)"
+      && lines.ro === `${DEF}; read-only (NORACU_READ_ONLY=1)`
+      && lines.roTrue === `[noracu] warning: NORACU_READ_ONLY="true" is not "1", so read-only mode is off — set NORACU_READ_ONLY=1 to turn it on\n${DEF}`,
+    JSON.stringify(lines).slice(0, 400));
+  // initialize's instructions, per configuration: the lines of the layers that are on, none of a layer that is off;
+  // user_active only where Mac or Mirroring input is listed; system_alert only on the XCUITest backend
+  let defTools = "";
+  const insOf = async (env) => { const sp = await spawnServer({ NORACU_LAYERS: "", NORACU_PHONE_BACKEND: "", ...env }); try {
+    const ins = String((await sp.rpc("initialize", INIT)).result?.instructions);
+    if (!env.NORACU_LAYERS) defTools = JSON.stringify((await sp.rpc("tools/list", {})).result?.tools);
+    return ins;
+  } finally { sp.proc.kill(); } };
+  const I = { def: await insOf({}), mirror: await insOf({ NORACU_LAYERS: "mac,browser,iphone" }), xc: await insOf({ NORACU_LAYERS: "mac,browser,iphone", NORACU_PHONE_BACKEND: "xcuitest" }),
+    br: await insOf({ NORACU_LAYERS: "browser" }), mc: await insOf({ NORACU_LAYERS: "mac" }) };
+  const lineOf = (s, start) => s.split("\n").find((l) => l.startsWith(start)) || "";
+  const line = (s, start) => !!lineOf(s, start);
+  check("initialize instructions: per configuration, the lines of the layers that are on, the refusals that can happen there, and nothing of a layer that is off",
+    line(I.def, "Mac: ") && line(I.def, "Browser: ") && !line(I.def, "iPhone: ") && line(I.def, "user_active: ") && line(I.def, "user_stopped or approval_required: ") && !/system_alert|phone_|ios_/.test(I.def)
+      && lineOf(I.mirror, "iPhone: ").includes("phone_ocr") && line(I.mirror, "user_active: ") && !/ios_|system_alert/.test(I.mirror)
+      && lineOf(I.xc, "iPhone: ").includes("ios_snapshot") && line(I.xc, "user_stopped, approval_required or system_alert: ") && !/phone_/.test(I.xc)
+      && line(I.br, "Browser: ") && line(I.br, "user_stopped: ") && !/^Mac: |^user_active: |approval_required|mac_|phone_|ios_/m.test(I.br)
+      && line(I.mc, "Mac: ") && !/^Browser: |browser_|phone_|ios_/m.test(I.mc)
+      && I.def.includes("element_index") && I.def.includes("retry=safe"),
+    JSON.stringify(Object.fromEntries(Object.entries(I).map(([k, v]) => [k, v.length]))));
+  // Lengths against 0.3.2 (default 1315, Mirroring 1413, XCUITest 1604, browser only 613, mac only 1260): none grows, except
+  // by the lines 0.3.2 did not have for that configuration (the Browser line, the Mirroring iPhone line, the stop-and-tell line).
+  const added = (s, ...starts) => starts.reduce((n, st) => n + (line(s, st) ? lineOf(s, st).length + 1 : 0), 0);
+  check("initialize instructions do not grow against 0.3.2",
+    I.def.length <= 1315 && I.mc.length <= 1260 && I.xc.length <= 1604
+      && I.mirror.length - added(I.mirror, "iPhone: ", "user_stopped") <= 1413 && I.br.length - added(I.br, "Browser: ", "user_stopped") <= 613,
+    JSON.stringify(Object.fromEntries(Object.entries(I).map(([k, v]) => [k, v.length]))));
+  // what the instructions no longer say is still said where the agent meets it: in a tool description, or in the error
+  const dropped = ["a name, a bundle id, a .app path or pid:<n>", "unique across snapshots", "interactive", "skeleton", "IME-safe",
+    "checkboxes", "sliders", "delivered_verified, delivered_unverified, not_delivered or unknown"];
+  check("facts dropped from the instructions are still in the default tool descriptions, or in the error that fires: user_active says not to work around it, ambiguous_app how to pick one",
+    dropped.every((f) => defTools.includes(f)) && /wait a few seconds, then retry; do not work around it/.test(readFileSync(new URL("../src/server.mjs", import.meta.url), "utf8"))
+      && /AMBIGUOUS_APP[^\n]*name one of them as "pid:<number>"/.test(readFileSync(new URL("../src/mac-ax.js", import.meta.url), "utf8")),
+    dropped.filter((f) => !defTools.includes(f)).join(", ") || "all present");
+  // Descriptions name only tools the configuration lists: a sentence about another layer (mac_app ↔ browser_launch,
+  // mac_scroll ↔ browser_scroll) appears only with that layer on. A token that is a tool in no configuration (an error
+  // code such as ios_timeout) is not a tool name.
+  const toolsOf = async (env) => { const sp = await spawnServer({ NORACU_LAYERS: "", NORACU_PHONE_BACKEND: "", ...env }); try {
+    await sp.rpc("initialize", INIT); return (await sp.rpc("tools/list", {})).result?.tools || [];
+  } finally { sp.proc.kill(); } };
+  const lists = {};
+  for (const [k, env] of Object.entries({ default: {}, mac: { NORACU_LAYERS: "mac" }, browser: { NORACU_LAYERS: "browser" },
+    mirror: { NORACU_LAYERS: "mac,browser,iphone" }, xc: { NORACU_LAYERS: "mac,browser,iphone", NORACU_PHONE_BACKEND: "xcuitest" },
+    phone: { NORACU_LAYERS: "iphone" }, ios: { NORACU_LAYERS: "iphone", NORACU_PHONE_BACKEND: "xcuitest" } })) lists[k] = await toolsOf(env);
+  const everyTool = new Set(Object.values(lists).flat().map((t) => t.name));
+  const absent = Object.entries(lists).flatMap(([k, tools]) => {
+    const here = new Set(tools.map((t) => t.name));
+    return tools.flatMap((t) => [...String(t.description).matchAll(/\b(?:mac|browser|phone|ios)_[a-z_]+\b/g)].map((m) => m[0])
+      .filter((n) => everyTool.has(n) && !here.has(n)).map((n) => `${k}: ${t.name} → ${n}`));
+  });
+  check("no tool description names a tool that its configuration does not list", !absent.length && lists.mac.length && lists.browser.length, absent.join("; ") || "none");
+  const dsc = Object.fromEntries(lists.default.map((t) => [t.name, String(t.description)]));
+  check("the browser typing path is said where an agent picks a tool to type with: browser_click the field, then browser_type",
+    /browser_click, then browser_type/.test(dsc.browser_snapshot) && /browser_click, then browser_type/.test(dsc.browser_fill)
+      && /then browser_type/.test(dsc.browser_click) && /browser_click first/.test(dsc.browser_type)
+      && dsc.mac_scroll.includes("browser_scroll") && dsc.browser_scroll.includes("mac_scroll")
+      && !lists.mac.find((t) => t.name === "mac_scroll").description.includes("browser_scroll"),
+    ["browser_snapshot", "browser_click", "browser_fill", "browser_type"].map((n) => `${n}: ${dsc[n]?.slice(0, 60)}`).join(" | "));
+  const descTotal = lists.default.reduce((n, t) => n + String(t.description).length, 0);
+  check("the default configuration's 33 descriptions stay within 12,500 characters", lists.default.length === 33 && descTotal <= 12500, `${descTotal}`);
+  // the arguments whose unit, range or coupling the names do not tell carry a description of at most 120 characters,
+  // and the whole default tools/list stays within 26,000 characters (30,601 in 0.3.2)
+  const argOf = (tool, arg) => lists.default.find((t) => t.name === tool)?.inputSchema?.properties?.[arg]?.description || "";
+  const wantArgs = [["mac_click", "x"], ["mac_click", "y"], ["mac_click", "screenshot_id"], ["mac_click", "snapshot_id"], ["mac_screenshot", "region"],
+    ["browser_screenshot", "clip"], ["browser_screenshot", "quality"], ["browser_click", "xy"], ["mac_drag", "hold_ms"], ["mac_drag", "step_ms"],
+    ["mac_wait", "timeout_ms"], ["mac_notifications", "index"], ["mac_app", "cdp_port"], ["mac_type", "app"],
+    ...["mac_ax_state", "mac_drag", "mac_scroll", "mac_type", "mac_wait", "mac_set_value", "mac_get"].map((t) => [t, "snapshot_id"])];
+  const argBad = wantArgs.filter(([t, a]) => !argOf(t, a)).map(([t, a]) => `${t}.${a}`);
+  // every argument description in the default list, not only the ones above
+  const argLong = lists.default.flatMap((t) => Object.entries(t.inputSchema?.properties || {})
+    .filter(([, v]) => String(v.description || "").length > 120).map(([a]) => `${t.name}.${a}`));
+  const listJson = JSON.stringify({ tools: lists.default }).length;
+  check("argument descriptions: the 21 arguments whose unit, range or coupling the name does not say carry one, every argument description is ≤ 120 characters, default tools/list ≤ 26,000 characters",
+    !argBad.length && !argLong.length && /screen points/.test(argOf("mac_click", "x")) && /CSS pixels/.test(argOf("browser_click", "xy")) && listJson <= 26000,
+    `${argBad.join(", ") || "all described"}; ${argLong.join(", ") || "none over 120"}; tools/list ${listJson}`);
+  const twice = Object.values(lists).flat().filter((t) => { const s = String(t.description).split(/(?<=[.;])\s+/).filter((x) => x.length > 30); return new Set(s).size !== s.length; });
+  check("no tool description says the same sentence twice", !twice.length, twice.map((t) => t.name).join(", ") || "none");
+  const typo = spawnSync("node", [server], { input: "", encoding: "utf8", timeout: 15000, env: { ...process.env, NORACU_LAYERS: "mac,brwoser" } });
+  check("NORACU_LAYERS with a misspelt name: the name is said, with the three that exist", typo.status === 2 && /"brwoser" is not a layer — use a comma-separated list of mac, browser, iphone/.test(typo.stderr), typo.stderr.slice(0, 200));
 }
 // 0.3.0 起看整个 src/：进程启动后 src/ 里任何一个源文件在磁盘上变了（不只 server.mjs / mac-ax.js），
 // 下一个工具结果的第一行提示重启并点名文件；内容改回原样（只有修改时间变）不算；多出一个文件也算。
@@ -327,7 +454,7 @@ for (const line of serverSrcForSchema.split("\n")) {
   if (!m) continue;
   const reqKeys = [];
   for (const am of m[2].matchAll(/([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*"([^"]*)"/g)) {
-    if (!am[2].trim().endsWith("?")) reqKeys.push(am[1]);
+    if (!am[2].split(" | ")[0].trim().endsWith("?")) reqKeys.push(am[1]);
   }
   expectedReqByTool.set(m[1], reqKeys);
 }
@@ -345,6 +472,19 @@ check("schema lint (types + derived required arrays)", schemaBad.length === 0, s
 // phone_* 公开层标注 — 所有 phone 工具 description 必须以 EXPERIMENTAL. 开头
 const phoneNoExp = tools.filter(t => t.name.startsWith("phone_") && !String(t.description || "").startsWith("EXPERIMENTAL."));
 check("phone desc EXPERIMENTAL 前缀", phoneNoExp.length === 0, phoneNoExp.map(t => t.name).join(","));
+// Each phone_* fact said once, where it is needed: what Mirroring needs, in phone_status; what to call after
+// mirror_not_live, in phone_status and phone_launch (and in the error) — not in the input tools; the after-screenshot
+// sheet some apps show, in phone_screenshot, with a pointer from phone_ocr and phone_find.
+{
+  const pd = Object.fromEntries(tools.filter((t) => t.name.startsWith("phone_")).map((t) => [t.name, String(t.description)]));
+  const needs = Object.keys(pd).filter((n) => /python3 with pyobjc/.test(pd[n]) && n !== "phone_status");
+  const notLive = Object.keys(pd).filter((n) => /mirror_not_live/.test(pd[n]));
+  const sheet = Object.keys(pd).filter((n) => /screenshot/.test(pd[n]) && /react to each capture/.test(pd[n]));
+  check("phone_* descriptions say each shared fact once: requirements in phone_status, mirror_not_live in phone_status and phone_launch, the after-screenshot sheet in phone_screenshot (phone_ocr and phone_find point to it)",
+    Object.keys(pd).length === 14 && !needs.length && /python3 with pyobjc/.test(pd.phone_status) && notLive.sort().join() === "phone_launch,phone_status"
+      && sheet.join() === "phone_screenshot" && /see phone_screenshot/.test(pd.phone_ocr) && /see phone_screenshot/.test(pd.phone_find),
+    `needs elsewhere: ${needs.join(",") || "-"}; mirror_not_live in: ${notLive.join(",")}; sheet in: ${sheet.join(",")}`);
+}
 
 // 3. phone_status（iPhone 层）
 const ps = await call("phone_status");
@@ -835,7 +975,7 @@ if [ "$3" = "type" ] && [ "$IN" = "STRIPtext" ]; then echo "typed 9 chars (OCR s
 if [ "$3" = "type" ] && [ "$IN" = "AZERTY" ]; then echo "keyboard_layout: the Mac keyboard layout types \\"q\\" on the key that ⌘A is sent from (key code 0), so iPhone Mirroring would get ⌘Q — nothing was sent; switch the Mac to a QWERTY-style input source (U.S., ABC, Pinyin) and retry" >&2; exit 2; fi
 if [ "$3" = "scroll" ]; then echo "scrolled down 0.5"; exit 0; fi
 if [ "$3" = "open" ] && [ "$IN" = "NoSuchApp" ]; then echo "app not found: 'NoSuchApp' (Spotlight showed no Top Hit)"; exit 1; fi
-if [ "$3" = "tap" ] && [ "$5" = "0.03" ]; then echo "out_of_screen: (0.5,0.03) is on the iPhone Mirroring window's margin, not on the phone screen (x 0.029-0.971, y 0.061-0.987): a click there goes to the window's own controls or nowhere; nothing was sent" >&2; exit 2; fi
+if [ "$3" = "tap" ] && [ "$5" = "0.03" ]; then echo "out_of_screen: (0.5,0.03) is on the iPhone Mirroring window's margin, not on the phone screen (x 0.029-0.971, y 0.061-0.987) — call phone_screenshot and pass 0-1 coordinates inside the screen; nothing was sent" >&2; exit 2; fi
 if [[ "$*" == *"--expect=CapFail"* ]]; then echo "capture_failed: could not capture the iPhone Mirroring window to check --expect; no image was returned, so nothing was sent" >&2; exit 7; fi
 if [ "$3" = "status" ]; then
   printf 'Traceback (most recent call last):\\n  File "cli.py", line 1, in <module>\\nRuntimeError: synthetic boom\\n' >&2
@@ -888,7 +1028,7 @@ echo "home gesture sent"
     const rx1 = await s.call("mac_click", { x: 100, y: 100 });
     check("0.2.1：x,y 点击处最上层是前台应用的窗口 → 发送并写明顶层窗口", !rx1?.isError && /top window: "Other"/.test(say(rx1)) && /c:100,100/.test(sent()), `${say(rx1).slice(0, 90)} | cliclick: ${JSON.stringify(sent())}`);
     const rx2 = await s.call("mac_click", { x: 600, y: 100 });
-    check("0.2.1：x,y 点击处被别的应用（通知横幅）盖住 → occluded，不发送", rx2?.isError && /^ERROR: occluded: 600,100 is covered by "NotificationCenter" \(window layer 23\), not "Other" \(the frontmost app\)/.test(say(rx2)) && /delivery=not_delivered, retry=safe/.test(say(rx2)) && !/c:600,100/.test(sent()), `${say(rx2).slice(0, 120)} | cliclick: ${JSON.stringify(sent())}`);
+    check("0.2.1：x,y 点击处被别的应用（通知横幅）盖住 → occluded，不发送", rx2?.isError && /^ERROR: occluded: 600,100 is covered by "NotificationCenter", not "Other" \(the frontmost app\) — call mac_window/.test(say(rx2)) && /delivery=not_delivered, retry=safe/.test(say(rx2)) && !/c:600,100/.test(sent()), `${say(rx2).slice(0, 120)} | cliclick: ${JSON.stringify(sent())}`);
     // mac_scroll's refusal uses scroll wording — it takes no force and no app
     // two ways to name the target at once, or a snapshot_id with nothing it could be checked against
     const twoWays = [
@@ -922,8 +1062,8 @@ echo "home gesture sent"
       !actPid?.isError && /^activated "Twin"/.test(say(actPid)), say(actPid).slice(0, 120));
     const sc0 = await s.call("mac_scroll", { direction: "down" });
     check("0.2.6：mac_scroll 中心被盖住 → occluded，提示只指向 element_index，不出现 force:true / pass app",
-      sc0?.isError && /^ERROR: occluded: 600,200 is covered by "NotificationCenter" \(window layer 23\), not "Other" \(the frontmost app\)/.test(say(sc0))
-        && /pass element_index to scroll a specific element$/.test(say(sc0)) && !/force:true|pass app:/.test(say(sc0)) && /delivery=not_delivered, retry=safe/.test(say(sc0)),
+      sc0?.isError && /^ERROR: occluded: 600,200 is covered by "NotificationCenter", not "Other" \(the frontmost app\)/.test(say(sc0))
+        && /pass element_index to scroll a specific element \(delivery=not_delivered, retry=safe\)$/.test(say(sc0)) && !/force:true|pass app:/.test(say(sc0)) && /delivery=not_delivered, retry=safe/.test(say(sc0)),
       say(sc0).slice(0, 200));
     // mac_type with element_index and an app the element does not belong to: refused before anything is written, on
     // the accessibility path too (it was checked only before physical keystrokes)
@@ -977,7 +1117,7 @@ echo "home gesture sent"
     const four = f.matches?.find((e) => e.title === "Four")?.i;
     const lc = await s.call("mac_click", { element_index: four, mechanism: "physical" });
     check("0.2.2：命中检测之后、点击之前有窗口盖上来 → 点击前复查拒绝（occluded，不发送）",
-      lc?.isError && /came on top at 700,70 between the hit test and the input/.test(say(lc)) && /delivery=not_delivered, retry=safe/.test(say(lc)) && !/c:700,70/.test(sent()),
+      lc?.isError && /came on top at 700,70 just before the click — bring the target's window forward/.test(say(lc)) && /delivery=not_delivered, retry=safe/.test(say(lc)) && !/c:700,70/.test(sent()),
       `${say(lc).slice(0, 120)} | cliclick: ${JSON.stringify(sent()).slice(-60)}`);
     // 0.2.1: named keys go through the engine as HID key events (Chrome's address bar ignored cliclick's Return);
     // 0.2.6: a cmd/ctrl chord on a character goes to the engine as { char } (it finds the key in the current layout);
@@ -1087,7 +1227,7 @@ echo "home gesture sent"
     // an accented letter, a no-break space and an emoji are part of real names: not refused here
     const named = await s.call("phone_open", { app: "Caf\u00e9\u00a0\ud83d\ude42" });
     check("phone_open：名字里带换行等控制字符在参数校验时就拒，不交给 imctl",
-      ctl.length === 4 && ctl.every((r) => r?.isError && /^ERROR: phone_open: app must not contain control characters/.test(say(r)) && /delivery=not_delivered, retry=safe/.test(say(r)))
+      ctl.length === 4 && ctl.every((r) => r?.isError && /^ERROR: invalid_args: phone_open: app must not contain control characters/.test(say(r)) && /delivery=not_delivered, retry=safe/.test(say(r)))
         && !/control characters/.test(say(named)),
       `${ctl.map((r) => say(r).slice(0, 60)).join(" | ")} | ${say(named).slice(0, 60)}`);
   } finally { s.proc.kill(); rmSync(dir, { recursive: true, force: true }); }
@@ -1171,8 +1311,8 @@ echo "home gesture sent"
     const nr = await s.call("mac_menu_command", { app: "NotRunning", command: "File > Close" });
     const ok1 = await s.call("mac_click", { x: 100, y: 100 });
     check("0.3.0（device run 2026-11-09）：默认拒绝列表按 bundle id 生效 —— 后台的 Terminal（com.apple.Terminal）的语义点击、set_value 都 input_denied；识别不出 app → input_denied（fail closed）；没在运行的 app → app_not_found；点在前台 Other 窗口上的 x,y 照常发送",
-      d1?.isError && /^ERROR: input_denied: "Terminal" — denied by .*com\.apple\.Terminal/.test(say(d1)) && d2?.isError && /input_denied: "Terminal"/.test(say(d2))
-        && g1?.isError && /^ERROR: input_denied: could not identify the app of pid 31337/.test(say(g1)) && /fail closed/.test(say(g1))
+      d1?.isError && /^ERROR: input_denied: "Terminal" is on the default deny list of terminals and IDEs \("com\.apple\.Terminal"\)/.test(say(d1)) && d2?.isError && /input_denied: "Terminal"/.test(say(d2))
+        && g1?.isError && /^ERROR: input_denied: could not identify the app of pid 31337/.test(say(g1)) && /so app rules cannot check it — call mac_ax_state and retarget once; if it repeats, stop and tell the person/.test(say(g1))
         && nr?.isError && /^ERROR: app_not_found: "NotRunning" is not running/.test(say(nr))
         && !ok1?.isError && /c:100,100/.test(read(clickLog)) && !ACTION_OPS.test(read(opsLog)),
       [d1, d2, g1, nr, ok1].map((r) => say(r).slice(0, 90)).join(" | ") + ` | ops=${JSON.stringify(read(opsLog).trim().split("\n").join(","))}`);
@@ -1193,9 +1333,9 @@ echo "home gesture sent"
     const ok2 = await s2.call("mac_key", { key: "shift-z" });
     const dk = await s2.call("mac_click", { x: 300, y: 300, force: true });
     check("0.3.0：force 点在空桌面上 → 按 Finder 判（这里 Finder 被拒）→ input_denied，不按前台 app 放行",
-      dk?.isError && /^ERROR: input_denied: "Finder" — denied by NORACU_DENY_APPS \("com\.apple\.finder"\)/.test(say(dk)) && !/c:300,300/.test(read(clickLog)), say(dk).slice(0, 140));
+      dk?.isError && /^ERROR: input_denied: "Finder" is on NORACU_DENY_APPS \("com\.apple\.finder"\) — stop and tell the person; do not retry or work around it/.test(say(dk)) && !/c:300,300/.test(read(clickLog)), say(dk).slice(0, 140));
     check("0.3.0：审批按目标 app 判 —— 前台 Other 允许，后台被拒的 Fake（test.fake）的 set_value、语义点击、drag、菜单命令、type 都 input_denied 且没有动作请求；Other 上的 x,y 点击与按键照常",
-      rs.every((r) => r?.isError && /^ERROR: input_denied: "Fake" — denied by NORACU_DENY_APPS \("test\.fake"\)/.test(say(r))) && !ACTION_OPS.test(read(opsLog))
+      rs.every((r) => r?.isError && /^ERROR: input_denied: "Fake" is on NORACU_DENY_APPS \("test\.fake"\) — stop and tell the person/.test(say(r))) && !ACTION_OPS.test(read(opsLog))
         && !ok1?.isError && !ok2?.isError && /c:100,100/.test(read(clickLog)) && /kd:shift t:z ku:shift/.test(read(clickLog)),
       [...rs, ok1, ok2].map((r) => say(r).slice(0, 80)).join(" | ") + ` | ops=${JSON.stringify(read(opsLog).trim().split("\n").join(","))} click=${JSON.stringify(read(clickLog))}`);
   } finally { s2.proc.kill(); rmSync(dir, { recursive: true, force: true }); }
@@ -1262,7 +1402,7 @@ require("fs").writeFileSync(process.argv[process.argv.length - 1], b);
       /screenshot_id must be the id string/.test(say(v[0])) && /cannot be combined with element_index/.test(say(v[1])) && /leave app out/.test(say(v[2]))
         && /hold_ms must be an integer 0-2000/.test(say(v[3])) && /step_ms must be an integer 1-500/.test(say(v[4])) && /hold_ms must be an integer 0-2000/.test(say(v[5]))
         && v.every((r) => r?.isError && /delivery=not_delivered, retry=safe/.test(say(r)))
-        && long?.isError && /^ERROR: invalid_args: this drag would wait 17000 ms \(hold 0 ms \+ 34 steps of 500 ms/.test(say(long)) && read(clickLog) === "",
+        && long?.isError && /^ERROR: invalid_args: this drag would take 17000 ms \(hold 0 ms \+ 34 steps of 500 ms\)/.test(say(long)) && read(clickLog) === "",
       [...v, long].map((r) => say(r).slice(0, 70)).join(" | ") + ` | click=${JSON.stringify(read(clickLog))}`);
   } finally { s.proc.kill(); rmSync(dir, { recursive: true, force: true }); }
 }
@@ -1576,7 +1716,7 @@ check("browser 无效索引/导航后报错", badIdx2?.isError && (String(badIdx
   const readDead = await call("browser_read");
   const navBack = await call("browser_navigate", { url: "https://example.com" });
   check("a load that failed: browser_navigate says navigate_failed, the page tools return active_page_not_allowed and name a load that failed, and browser_navigate works on the tab again",
-    navDead?.isError === true && T(navDead).includes("navigate_failed") && Boolean(errTab) && readDead?.isError === true && T(readDead).startsWith(`ERROR: active_page_not_allowed: the active tab ${own6?.tab_id} shows chrome-error://chromewebdata/ (a load that failed) — `) && T(readDead).endsWith("(delivery=not_delivered, retry=safe)") && !navBack?.isError && T(navBack).includes("navigated: https://example.com"),
+    navDead?.isError === true && T(navDead).includes("navigate_failed") && Boolean(errTab) && readDead?.isError === true && T(readDead).startsWith(`ERROR: active_page_not_allowed: the active tab ${own6?.tab_id} shows chrome-error://chromewebdata/ (a load that failed), which noracu does not read or act on — `) && T(readDead).endsWith("(delivery=not_delivered, retry=safe)") && !navBack?.isError && T(navBack).includes("navigated: https://example.com"),
     `${T(navDead).slice(0, 70)} | ${T(readDead).slice(0, 110)} | ${T(navBack).slice(0, 40)}`);
   // In the moment after the failed load the tab's address still reads as the old one, and a
   // snapshot or a screenshot taken then would be of the page that is arriving (measured: the check at the start
@@ -1613,7 +1753,7 @@ check("browser 无效索引/导航后报错", badIdx2?.isError && (String(badIdx
   const late10 = await call("browser_read", { selector: "#late" });
   const nav10 = await call("browser_navigate", { url: "https://example.com" });
   check("a read that was answered by a page the tools refuse (the tab changed while it waited for a selector) is not handed over: active_page_not_allowed, none of that page's text",
-    late10?.isError === true && T(late10).startsWith(`ERROR: active_page_not_allowed: the active tab ${own6?.tab_id} shows blob:`) && T(late10).includes("it changed while the page was being read, and what came back is not handed over") && !T(late10).includes("LATE-BLOB-TEXT") && !nav10?.isError,
+    late10?.isError === true && T(late10).startsWith(`ERROR: active_page_not_allowed: the active tab ${own6?.tab_id} now shows blob:`) && T(late10).includes("so what came back while the page was being read is not handed over") && !T(late10).includes("LATE-BLOB-TEXT") && !nav10?.isError,
     `${T(late10).slice(0, 200)} | ${T(nav10).slice(0, 40)}`);
   // The second look also asks where the tab has been, not only what it shows at the end: while a
   // read waits for a selector the page goes to a blob and from there back to an http page that has the element.
@@ -1625,6 +1765,13 @@ check("browser 无效索引/导航后报错", badIdx2?.isError && (String(badIdx
   check("the tab went through a page the tools refuse and came back while a read waited: the read is not handed over (active_page_not_allowed), and the same read asked again is answered",
     via11?.isError === true && T(via11).startsWith(`ERROR: active_page_not_allowed: the active tab ${own6?.tab_id} went through a page the tools do not read while the page was being read`) && T(via11).endsWith("(delivery=not_delivered, retry=safe)") && !T(via11).includes("Learn more") && Boolean(back11) && !read11?.isError && T(read11).includes("Learn more"),
     `${T(via11).slice(0, 220)} | ${T(read11).slice(0, 30)}`);
+  // A selector that nothing on the page matches: the read waits its 10 s, then answers with a code and the next call,
+  // not with the browser library's own message and call log
+  const none12 = await call("browser_read", { selector: "#noracu-no-such-element" });
+  check("browser_read with a selector nothing matches: selector_not_found after the 10 s wait, naming browser_snapshot, with no call log",
+    none12?.isError === true && T(none12).startsWith('ERROR: selector_not_found: nothing on the page matched "#noracu-no-such-element" within 10 s')
+    && T(none12).includes("browser_snapshot") && T(none12).endsWith("(delivery=not_delivered, retry=safe)") && !/Call log|textContent|Timeout \d+ms/.test(T(none12)),
+    T(none12).slice(0, 200));
   // … and what a script returns or throws, and a read without a selector, are held to the same second look. On a
   // tab still on its first blank page, a fragment put on the address ends its standing without ending the page
   const fresh = async () => { await call("browser_tabs", { action: "new" }); return (await tabs()).find((t) => t.active); };
@@ -1659,7 +1806,7 @@ check("browser 无效索引/导航后报错", badIdx2?.isError && (String(badIdx
   const walk15 = await call("browser_snapshot");
   const staleWalk15 = await call("browser_click", { element_index: 0 });
   check("browser_snapshot whose element list could not be read: the tree with 'clickable elements unavailable', and an element_index from the snapshot before it is refused (no fresh snapshot)",
-    !again12?.isError && /\[0\] /.test(T(again12)) && !walk15?.isError && T(walk15).includes("[clickable elements unavailable: ") && staleWalk15?.isError === true && T(staleWalk15).includes("element_no_longer_valid: no fresh snapshot"),
+    !again12?.isError && /\[0\] /.test(T(again12)) && !walk15?.isError && T(walk15).includes("[clickable elements unavailable: ") && staleWalk15?.isError === true && T(staleWalk15).includes("element_no_longer_valid: there is no browser_snapshot from the last 30 s"),
     `${T(walk15).slice(-150)} | ${T(staleWalk15).slice(0, 80)}`);
   // … a read that waits for a selector is handed over — going on across the page's own move is what "click, then
   // read" relies on — under a first line that says the page navigated and gives both addresses; a read of the
@@ -1733,7 +1880,7 @@ check("browser 无效索引/导航后报错", badIdx2?.isError && (String(badIdx
   await new Promise((r) => setTimeout(r, 400));
   const after13 = (await tabs()).find((t) => t.active);
   check("an element_index read before a reload of the same address is not used after it: element_no_longer_valid (page navigated since snapshot), nothing clicked",
-    Boolean(link13) && reloaded13 && stale13?.isError === true && T(stale13).includes("element_no_longer_valid: page navigated since snapshot") && /^https:\/\/example\.com\/?$/.test(String(after13?.url)), `${T(stale13).slice(0, 110)} | ${String(after13?.url).slice(0, 40)}`);
+    Boolean(link13) && reloaded13 && stale13?.isError === true && T(stale13).includes("element_no_longer_valid: the page navigated since browser_snapshot") && /^https:\/\/example\.com\/?$/.test(String(after13?.url)), `${T(stale13).slice(0, 110)} | ${String(after13?.url).slice(0, 40)}`);
   // A refusal that a tool throws reaches the client whole, delivery marker included (the address is
   // shown up to 60 characters), and a read that fails once the page stopped passing is answered with the refusal —
   // not with the error the page threw
@@ -1745,8 +1892,8 @@ check("browser 无效索引/导航后报错", badIdx2?.isError && (String(badIdx
   const thrown12 = await call("browser_read");
   const closed12 = [await call("browser_tabs", { action: "close", tab_id: fe?.tab_id }), await call("browser_tabs", { action: "close", tab_id: fd?.tab_id })];
   check("a refusal that is thrown arrives whole, and a read that fails once the page stopped passing gives the refusal — none of the page's own error",
-    hash12?.isError === true && long12?.isError === true && T(long12).startsWith(`ERROR: active_page_not_allowed: the active tab ${fd?.tab_id} shows about:blank#${"h".repeat(48)} — only an http(s) page`) && T(long12).endsWith("(delivery=not_delivered, retry=safe)")
-    && thrown12?.isError === true && T(thrown12).startsWith(`ERROR: active_page_not_allowed: the active tab ${fe?.tab_id} shows about:blank#q now — it changed while the page was being read`) && !T(thrown12).includes("GETTER-THROWN") && T(thrown12).endsWith("(delivery=not_delivered, retry=safe)")
+    hash12?.isError === true && long12?.isError === true && T(long12).startsWith(`ERROR: active_page_not_allowed: the active tab ${fd?.tab_id} shows about:blank#${"h".repeat(48)}, which noracu does not read or act on — `) && T(long12).endsWith("(delivery=not_delivered, retry=safe)")
+    && thrown12?.isError === true && T(thrown12).startsWith(`ERROR: active_page_not_allowed: the active tab ${fe?.tab_id} now shows about:blank#q, so what came back while the page was being read is not handed over`) && !T(thrown12).includes("GETTER-THROWN") && T(thrown12).endsWith("(delivery=not_delivered, retry=safe)")
     && closed12.every((r) => !r?.isError) && (await tabs()).find((t) => t.active)?.tab_id === own6?.tab_id,
     `${T(long12).slice(0, 130)} | ${T(thrown12).slice(0, 170)}`);
   // Any navigation that a tab on its first blank page reports ends its standing, also one whose
@@ -1756,8 +1903,8 @@ check("browser 无效索引/导航后报错", badIdx2?.isError && (String(badIdx
   const read13 = await call("browser_read");
   const closed13 = await call("browser_tabs", { action: "close", tab_id: ff?.tab_id });
   check("a tab on its first blank page that reports a navigation to about:blank again is no longer that page: the script's result is not handed over and the tab is not read",
-    push13?.isError === true && T(push13).startsWith(`ERROR: active_page_not_allowed: the active tab ${ff?.tab_id} shows about:blank (not the blank page noracu opened the tab on) now — it changed while the script ran`) && !T(push13).includes("PUSH-RESULT")
-    && read13?.isError === true && T(read13).startsWith(`ERROR: active_page_not_allowed: the active tab ${ff?.tab_id} shows about:blank (not the blank page noracu opened the tab on) — `) && !closed13?.isError && (await tabs()).find((t) => t.active)?.tab_id === own6?.tab_id,
+    push13?.isError === true && T(push13).startsWith(`ERROR: active_page_not_allowed: the active tab ${ff?.tab_id} now shows about:blank (not the blank page noracu opened the tab on), so what came back while the script ran is not handed over`) && !T(push13).includes("PUSH-RESULT")
+    && read13?.isError === true && T(read13).startsWith(`ERROR: active_page_not_allowed: the active tab ${ff?.tab_id} shows about:blank (not the blank page noracu opened the tab on), which noracu does not read or act on — `) && !closed13?.isError && (await tabs()).find((t) => t.active)?.tab_id === own6?.tab_id,
     `${T(push13).slice(0, 150)} | ${T(read13).slice(0, 110)}`);
   // An element_index read before the active tab went to a page the tools refuse is not used once
   // the tab is back, even when only browser_tabs was called in between (the blob page goes back by itself)
@@ -1782,7 +1929,7 @@ check("browser 无效索引/导航后报错", badIdx2?.isError && (String(badIdx
   const sel8 = await call("browser_tabs", { action: "select", tab_id: own6?.tab_id });
   const cl8 = await call("browser_tabs", { action: "close", tab_id: fresh8?.tab_id });
   check("a tab that has loaded a page and then shows about:blank: active_page_not_allowed, tab_not_selectable, and it does not take over when the active tab closes; a tab still on the blank page browser_tabs opened it on is read",
-    blank8?.tab_id === own6?.tab_id && read8?.isError === true && T(read8).startsWith(`ERROR: active_page_not_allowed: the active tab ${own6?.tab_id} shows about:blank (not the blank page noracu opened the tab on) — `) && T(read8).endsWith("(delivery=not_delivered, retry=safe)")
+    blank8?.tab_id === own6?.tab_id && read8?.isError === true && T(read8).startsWith(`ERROR: active_page_not_allowed: the active tab ${own6?.tab_id} shows about:blank (not the blank page noracu opened the tab on), which noracu does not read or act on — `) && T(read8).endsWith("(delivery=not_delivered, retry=safe)")
     && fresh8?.url === "about:blank" && fresh8?.tab_id !== own6?.tab_id && fresh8?.opened_by_browser_tabs === true && !readFresh?.isError && sel8?.isError === true && T(sel8).includes("tab_not_selectable") && !cl8?.isError && T(cl8).includes("the active page is none"),
     `${T(read8).slice(0, 120)} | ${T(sel8).slice(0, 60)} | ${T(cl8).slice(0, 80)}`);
   const bad = [await call("browser_tabs", { action: "close", tab_id: "t999" }), await call("browser_tabs", { action: "frobnicate" }), await call("browser_tabs", { action: "select" }), await call("browser_tabs", { action: "new", url: "javascript:alert(1)" }), await call("browser_tabs", { action: "list", tab_id: first.tab_id })];
@@ -2004,7 +2151,7 @@ check("browser_close", bc?.content?.[0]?.text?.includes("closed"), bc?.content?.
     check("chrome:true 的门槛：没设 NORACU_ALLOW_CHROME=1 → policy_denied；只读模式 → 拒；Chrome 没开远程调试 → chrome_not_reachable 并指向 chrome://inspect；文件格式不对、端口没人应（Chrome 已退）各报各的；和 headless 同传 → 校验层拒",
       denied.includes("policy_denied") && denied.includes("NORACU_ALLOW_CHROME=1") && ro.includes("NORACU_READ_ONLY=1")
         && off.includes("chrome_not_reachable") && off.includes("chrome://inspect/#remote-debugging") && off.includes("delivery=not_delivered, retry=safe")
-        && malformed.includes("not in the form Chrome writes") && stale.includes("chrome_not_reachable: nothing answers on the port")
+        && malformed.includes("not in the form Chrome writes") && stale.includes("chrome_not_reachable: nothing answers on Chrome's DevTools port")
         && bad.includes("chrome:true takes neither cdp_port nor headless"),
       `${denied.slice(0, 50)} | ${ro.slice(0, 40)} | ${off.slice(0, 50)} | ${malformed.slice(0, 70)} | ${stale.slice(0, 70)} | ${bad.slice(0, 40)}`);
 
@@ -2045,7 +2192,7 @@ check("browser_close", bc?.content?.[0]?.text?.includes("closed"), bc?.content?.
       await sleepMs(500);
       const after = await pages();
       check("chrome:true：browser_close 只关 noracu 的 4 个标签并断开（关的同时再 attach 被拒）；你的标签还在原地，Chrome 还在跑",
-        close.startsWith("closed 4 of noracu's 4 open tab(s) in your Chrome and disconnected") && close.includes("noracu did not quit Chrome")
+        close.startsWith("closed 4 of noracu's 4 open tab(s) in the person's Chrome and disconnected") && close.includes("noracu did not quit Chrome")
           && againL.includes("a browser session is already open")
           && after.length === yoursAtStart.length && after.some((t) => String(t.url).includes("/user?mine=1")),
         `${close.slice(0, 110)} | ${againL.slice(0, 50)} | pages after: ${after.map((t) => t.url.replace(base, "")).join(",")}`);
@@ -2089,8 +2236,8 @@ check("browser_close", bc?.content?.[0]?.text?.includes("closed"), bc?.content?.
           && la.includes("NORACU_CHROME_TABS=all") && ta.length === 3 && yours && yours.noracu_tab === false && ta.some((x) => x.noracu_tab === true)
           && ta.every((x) => !String(x.url).startsWith("chrome://") && !String(x.url).startsWith("file:"))
           && sel.includes("is the active page now") && rd.includes("private") && cl.includes("tab_not_owned")
-          && navFile.includes("your own tabs are only sent to http(s) pages")
-          && ev.includes("eval_disabled: browser_evaluate does not run in your own Chrome"),
+          && navFile.includes("the person's own tabs are only sent to http(s) pages")
+          && ev.includes("eval_disabled: browser_evaluate does not run in the person's own Chrome"),
         `${both.map((x) => x.slice(0, 40)).join(" / ")} | tabs=${ta.length} | ${sel.slice(0, 40)} | ${ev.slice(0, 50)} | ${cl.slice(0, 30)}`);
       // with your tab active, browser_tabs new is still opened by noracu's own tab (nothing runs in yours), and when
       // that new tab closes the active page falls back to noracu's tab, not yours
@@ -2130,7 +2277,7 @@ check("browser_close", bc?.content?.[0]?.text?.includes("closed"), bc?.content?.
       const left = await pages();
       check("chrome:true + all：选中你的标签时 browser_tabs new 也由 noracu 自己的标签打开（opener 不是你的标签）；关掉它后当前页回到 noracu 的标签而不是你的；你把选中的标签换到 chrome:// 后它不再是当前页、browser_navigate 不覆盖它；browser_close 后你的标签都还在",
         nn.startsWith("opened tab") && opUrl === "about:blank" && nnClose.includes("closed tab") && !nnClose.includes("/user")
-          && sel2.includes("is the active page now") && moved.startsWith("chrome://version") && navAfter.includes("left http(s)") && navAfter.includes("nothing was done") && !navAfter.includes("version")
+          && sel2.includes("is the active page now") && moved.startsWith("chrome://version") && navAfter.includes("left http(s)") && navAfter.includes("(delivery=not_delivered, retry=safe)") && !navAfter.includes("version")
           && versions === 2 && ta2.every((x) => !String(x.url).includes("/user2")) && ta2.find((x) => x.active)?.noracu_tab === true
           && bye.startsWith("closed 1 of noracu's 1 open tab(s)") && byeAgain.includes("was already closed and disconnected") && left.length === yoursAtStart.length && left.some((x) => String(x.url).includes("/user?mine=1")),
         `${nn.slice(0, 50)} | opener=${opUrl} | ${nnClose.slice(0, 60)} | moved=${moved} | ${navAfter.slice(0, 90)} | versions=${versions} | ${bye.slice(0, 50)} | left=${left.length}`);
@@ -2467,7 +2614,7 @@ check("element_index：负数被校验层拒", badNeg?.isError && String(badNeg?
   try {
     const r = await s.call("browser_launch", { cdp_port: 9 });
     const txt = String(r?.content?.[0]?.text || "");
-    check("READ_ONLY + ALLOW_CDP=1 拒绝 browser_launch cdp_port", r?.isError && txt.includes("blocked by NORACU_READ_ONLY=1") && txt.includes("delivery=not_delivered, retry=safe"), txt.slice(0, 90));
+    check("READ_ONLY + ALLOW_CDP=1 拒绝 browser_launch cdp_port", r?.isError && txt.startsWith("ERROR: read_only: browser_launch with cdp_port is refused under NORACU_READ_ONLY=1") && txt.includes("delivery=not_delivered, retry=safe"), txt.slice(0, 90));
   } finally { s.proc.kill(); }
 }
 {
@@ -2769,7 +2916,7 @@ setTimeout(() => { process.stderr.write("fake download failed"); process.exit(1)
     const runs = ex(log) ? rf(log, "utf8").trim().split("\n").length : 0;
     check("Chromium missing: browser_launch answers browser_installing within the wait while the download goes on (one at a time), and the next call reports the download that failed",
       first?.isError && /^ERROR: browser_installing: /.test(say(first)) && ms < 8000 && /^ERROR: browser_installing: /.test(say(second))
-        && third?.isError && /auto-install failed.*fake download failed/.test(say(third)) && runs === 1,
+        && third?.isError && /^ERROR: browser_unavailable: Playwright's Chromium is not installed and its download failed \(.*fake download failed.*\) — stop and tell the person/.test(say(third)) && runs === 1,
       `${ms} ms | ${say(first).slice(0, 60)} | ${say(second).slice(0, 40)} | ${say(third).slice(0, 120)} | runs ${runs}`);
   } finally { s.proc.kill(); rmSync(dir, { recursive: true, force: true }); }
 }
@@ -3160,7 +3307,7 @@ console.log('    | |   "HIDIdleTime" = ' + Math.max(0, Math.round((Date.now() - 
     idle(t8 + 1, NOW());                                              // the person, while that call ran, and goes on
     const afterNoStart = await s.call("mac_click", { x: 100, y: 100 });
     check("mac_scroll on an element: a wheel script that could not be started → delivery=not_delivered, retry=safe, and nothing is stamped as noracu's own (the person's event of that moment still refuses the next input)",
-      wheelNoStart?.isError && /could not be started/.test(say(wheelNoStart)) && /delivery=not_delivered, retry=safe/.test(say(wheelNoStart)) && read(wheelLog) === ""
+      wheelNoStart?.isError && /^ERROR: scroll_failed: the scroll could not start/.test(say(wheelNoStart)) && /delivery=not_delivered, retry=safe/.test(say(wheelNoStart)) && read(wheelLog) === ""
         && afterNoStart?.isError && /^ERROR: user_active: /.test(say(afterNoStart)) && read(clickLog) === "",
       `${say(wheelNoStart).slice(0, 130)} | ${say(afterNoStart).slice(0, 60)} | click=${JSON.stringify(read(clickLog))}`);
     // A left double / triple click through cliclick is its dc: / tc: verb, not two or three c:
@@ -3210,7 +3357,7 @@ console.log('    | |   "HIDIdleTime" = ' + Math.max(0, Math.round((Date.now() - 
     const goesOn = await s.call("mac_click", { x: 100, y: 100 });
     check("the person's key 0.6 s ago, nothing more from them → noracu waits out the rest of the 2 s and clicks; they go on → user_active after the wait, nothing sent",
       !waited?.isError && /c:100,100/.test(waitedLog) && waitedMs >= 1300 && waitedSamples >= 2
-        && goesOn?.isError && /^ERROR: user_active: /.test(say(goesOn)) && /after noracu had waited/.test(say(goesOn)) && read(clickLog) === "",
+        && goesOn?.isError && /^ERROR: user_active: /.test(say(goesOn)) && /and again while noracu waited/.test(say(goesOn)) && read(clickLog) === "",
       `${say(waited).slice(0, 50)} ${waitedMs}ms samples=${waitedSamples} | ${say(goesOn).slice(0, 120)}`);
     // a phone input that imctl refused before sending anything does not stamp noracu's own input
     const fakePy = join(dir, "python3");
@@ -3236,7 +3383,7 @@ console.log('    | |   "HIDIdleTime" = ' + Math.max(0, Math.round((Date.now() - 
       const afterBroken = await s2.call("mac_click", { x: 100, y: 100 });
       const waited9 = Date.now() - w9;
       check("an imctl that could not import its modules sent nothing: the person's event of that moment is theirs — the next input waits it out before clicking",
-        phoneBroken?.isError && /imctl unavailable/.test(say(phoneBroken)) && !afterBroken?.isError && /c:100,100/.test(read(clickLog)) && waited9 >= 1300,
+        phoneBroken?.isError && /imctl_unavailable/.test(say(phoneBroken)) && !afterBroken?.isError && /c:100,100/.test(read(clickLog)) && waited9 >= 1300,
         `${say(phoneBroken).slice(0, 70)} | ${say(afterBroken).slice(0, 60)} | ${waited9} ms | click=${JSON.stringify(read(clickLog))}`);
     } finally { s2.proc.kill(); }
     // the pointer's position could not be read before a click: the click goes out, and the result says the pointer
@@ -3348,7 +3495,7 @@ b.writeUInt32BE(1728, 16); b.writeUInt32BE(1117, 20); require("fs").writeFileSyn
     const local = await s.call("mac_screenshot", { display: 1, region: { x: 8, y: 60, w: 1000, h: 600 } });
     const none = await s.call("mac_screenshot", { display: 5, region: { x: 0, y: 0, w: 10, h: 10 } });
     check("mac_screenshot：display 加 region 时 region 按全局点坐标；落在该屏外 → invalid_args，什么都不截（说明不是屏内坐标）",
-      local?.isError && /^ERROR: invalid_args: region is in screen points as mac_windows reports them, not relative to the display; display 1 spans x -1728\.\.0, y 0\.\.1117/.test(say(local)) && /delivery=not_delivered/.test(say(local)),
+      local?.isError && /^ERROR: invalid_args: the region is not inside display 1 \(x -1728\.\.0, y 0\.\.1117; screen points/.test(say(local)) && /delivery=not_delivered/.test(say(local)),
       say(local).slice(0, 160));
     check("mac_screenshot：display 不存在 + region → display_unknown，什么都不截",
       none?.isError && /^ERROR: display_unknown: there is no display 5/.test(say(none)), say(none).slice(0, 120));
@@ -3382,7 +3529,7 @@ let d = ""; process.stdin.on("data", (c) => (d += c)); process.stdin.on("end", (
     const r = await s.call("mac_app", { action: "launch", app: "Cursor", cdp_port: 0 });
     const t = String(r?.content?.[0]?.text || "");
     check("mac_app 带 cdp_port 启动默认拒绝名单里的 App（Cursor）→ input_denied，不启动",
-      r?.isError && /^ERROR: input_denied: "Cursor" — /.test(t) && /delivery=not_delivered/.test(t), t.slice(0, 160));
+      r?.isError && /^ERROR: input_denied: "Cursor" is on the default deny list of terminals and IDEs/.test(t) && /delivery=not_delivered/.test(t), t.slice(0, 160));
   } finally { s.proc.kill(); rmSync(dir, { recursive: true, force: true }); }
 }
 

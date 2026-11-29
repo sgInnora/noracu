@@ -772,6 +772,11 @@ def test_open_app_confirm():
              "open_not_confirmed: another app or device changed the clipboard before ⌘V, so 'X' "
              "was not pasted or tapped and the new clipboard was left as it is; back on the Home "
              "Screen; retry phone_open", True),
+            # the search field still held text after two clears: nothing typed after it
+            ("not_cleared", 4,
+             "open_not_confirmed: Spotlight's search field still showed earlier text after it was "
+             "cleared twice (empty, it reads \"Search or Ask\" or \"Search\" — in English only), so 'X' was not "
+             "typed after that text and nothing was tapped; back on the Home Screen; retry phone_open", True),
         ):
             cli.gestures = SimpleNamespace(
                 open_spotlight_checked=lambda: True,
@@ -786,7 +791,7 @@ def test_open_app_confirm():
         # the trip back to the Home Screen failed: the message must not claim it
         for result, code in (("deadline", 4), ("not_confirmed", 4), ("not_typed", 4),
                              ("short_unreadable", 4), ("ambiguous", 4), ("gone", 4), ("not_found", 1),
-                             ("no_top_hit", 1)):
+                             ("no_top_hit", 1), ("not_cleared", 4)):
             cli.gestures = SimpleNamespace(
                 open_spotlight_checked=lambda: True,
                 open_app=lambda name, spotlight_open=True, report=None, **kw:
@@ -4392,7 +4397,7 @@ def test_iphone_gates_t06():
             assert cli._require_live() == 3
         assert fronts == [1] and sleeps == [0.4]
         assert err.getvalue().strip().startswith("mirror_state_unknown:")
-        assert "nothing was sent; retry, or call phone_status" in err.getvalue()
+        assert "nothing was sent; call phone_status" in err.getvalue()
 
         # not running / no window at all → mirror_not_live without _bring_front
         for reason in ("not_running", "no_window"):
@@ -5777,6 +5782,131 @@ def test_clipboard_not_put_back_is_said_on_every_path():
     except CaptureError:
         pass
     assert told.get("restore_failed") == "may_be_empty", told
+
+
+def test_search_field_checked_after_the_clear():
+    """2026-11-21 device run (iOS 27, the top-field Spotlight): Cmd+A + Delete left the previous
+    query in the field once in eight tries ("Clock zq7x — Ask Siri" before the clear, still there
+    after it, read "Flock z07y"), and the name typed next went in after it, so the app was not found.
+    The field is now read after the clear: its placeholder, or no line at the field's height, is
+    empty; other text gets one more clear, and text still there after it is reported instead of
+    typing after it. The reads below are the device's."""
+    from imctl import gestures as gestures_mod
+    from imctl.gestures import clear_search_field, open_app
+    from imctl.vision import CaptureError, OCRHit
+
+    def H(nx, ny, t):
+        return OCRHit(text=t, nx=nx, ny=ny, confidence=0.9)
+
+    def run(*screens):
+        clears, reads = [], list(screens)
+        ok = clear_search_field(clear=lambda: clears.append(1), read_screen=lambda **kw: reads.pop(0),
+                                sleep=lambda s: None)
+        return ok, len(clears), reads
+
+    placeholder = [H(0.274, 0.122, "Search or Ask")]
+    stayed = [H(0.253, 0.127, "Flock z07y")]           # the read after the clear that did not take
+    assert run(placeholder) == (True, 1, [])           # emptied: one clear, one read
+    assert run([H(0.276, 0.123, "Search or ASK")]) == (True, 1, [])
+    assert run(stayed, placeholder) == (True, 2, [])   # the second clear took
+    # still there after the second clear (OCR reads the same text a little differently): not emptied
+    assert run(stayed, [H(0.253, 0.127, "Flock z97x")]) == (False, 2, [])
+    # no line at the field's height (the bottom-field layout, or nothing read), or only a line above
+    # it: no evidence, as before this check — one clear
+    assert run([]) == (True, 1, [])
+    assert run([H(0.4, 0.05, "Mail - New message from Alice")]) == (True, 1, [])
+    # the field split by OCR into its query and completion is still the field
+    assert run([H(0.2, 0.122, "Clock zq7x"), H(0.45, 0.123, "- Ask Siri")], placeholder) == (True, 2, [])
+
+    def failing(**kw):
+        raise CaptureError("no capture")
+
+    clears = []
+    assert clear_search_field(clear=lambda: clears.append(1), read_screen=failing, sleep=lambda s: None) is True
+    assert clears == [1]   # a read that fails is no evidence
+
+    # open_app: a clear that could not empty the field → not_cleared; nothing typed or tapped, back Home
+    typed, taps, homes = [], [], []
+    res = open_app("Clock", spotlight_open=True, read_screen=lambda **kw: [], luma=lambda: b"\x00",
+                   sleep=lambda s: None, tap=lambda x, y: taps.append((x, y)),
+                   home=lambda: homes.append(1) or True, clear_text=lambda: False,
+                   type_text=lambda t: typed.append(t) or True)
+    assert res == "not_cleared" and typed == [] and taps == [] and homes == [1]
+    # the default clear reads the screen open_app was given (not its wrapper) and passes on its result
+    reads, keys = [stayed, stayed], []
+    real_clear = gestures_mod.inp.clear_text
+    gestures_mod.inp.clear_text = lambda: keys.append("clear")
+    try:
+        res = open_app("Clock", spotlight_open=True, read_screen=lambda **kw: reads.pop(0), luma=lambda: b"\x00",
+                       sleep=lambda s: None, tap=lambda x, y: taps.append((x, y)), home=lambda: True,
+                       type_text=lambda t: typed.append(t) or True)
+    finally:
+        gestures_mod.inp.clear_text = real_clear
+    assert res == "not_cleared" and keys == ["clear", "clear"] and reads == [] and typed == [] and taps == []
+
+
+def test_search_field_placeholder_in_either_layout():
+    """The field after a clear that took, as the other reads of this module know it: the magnifier
+    glyph read as "Q" in front of the placeholder; "Search", the bottom-field layout's placeholder
+    (read "Q Search" at ny 0.821 on the 2026-11-06 device run); and that layout's top part, where a
+    section header can sit at the top field's height (its Top Hit header was measured at ny ≈ 0.14;
+    the header text below is an example, not a device read) — the bottom field's placeholder says
+    the field is empty all the same. Each of these was taken for text left: two clears, then
+    not_cleared, for an open that would have worked."""
+    from imctl.gestures import clear_search_field, _field_left
+    from imctl.vision import OCRHit
+
+    def H(nx, ny, t):
+        return OCRHit(text=t, nx=nx, ny=ny, confidence=0.9)
+
+    def run(*screens):
+        clears, reads = [], list(screens)
+        ok = clear_search_field(clear=lambda: clears.append(1), read_screen=lambda **kw: reads.pop(0),
+                                sleep=lambda s: None)
+        return ok, len(clears), reads
+
+    assert run([H(0.274, 0.122, "Q Search or Ask")]) == (True, 1, [])
+    assert run([H(0.03, 0.122, "Q"), H(0.274, 0.122, "Search or Ask")]) == (True, 1, [])
+    assert run([H(0.25, 0.122, "Search")]) == (True, 1, [])
+    bottom_empty = [H(0.12, 0.14, "Siri Suggestions"), H(0.2, 0.30, "Calendar"), H(0.15, 0.821, "Q Search")]
+    assert _field_left(bottom_empty) == []
+    assert run(bottom_empty) == (True, 1, [])
+    assert run([H(0.12, 0.14, "Siri Suggestions"), H(0.04, 0.93, "Q"), H(0.12, 0.93, "Search")]) == (True, 1, [])
+    # that layout with the previous query still in its field (the echo down there) is not empty: the
+    # bottom field shows no placeholder, and the header at the top field's height is taken for text left
+    bottom_stayed = [H(0.12, 0.14, "Top Hit"), H(0.3, 0.2, "Clock"), H(0.3, 0.821, "Clock zq7x")]
+    assert _field_left(bottom_stayed) != []
+    assert run(bottom_stayed, bottom_stayed) == (False, 2, [])
+    # text that only starts like the placeholder, or holds it with more, is not the placeholder
+    assert run([H(0.25, 0.122, "Searchlight")], [H(0.25, 0.122, "Searchlight")]) == (False, 2, [])
+    assert run([H(0.25, 0.122, "Search or Ask me")], [H(0.25, 0.122, "Search or Ask me")]) == (False, 2, [])
+
+
+def test_open_stops_when_the_clear_used_up_the_time():
+    """Reading the field after the clear takes a capture and OCR, twice when text is left, and the
+    time limit can run out inside it: open_app then stops before typing, as it does when the limit is
+    reached before the clear."""
+    from imctl.gestures import open_app
+
+    now = [0.0]
+    typed, taps, homes = [], [], []
+
+    def clear():
+        now[0] += 5.0   # the clear and its reads took 5 s
+        return True
+
+    res = open_app("Clock", spotlight_open=True, read_screen=lambda **kw: [], luma=lambda: b"\x00",
+                   sleep=lambda s: None, tap=lambda x, y: taps.append((x, y)),
+                   home=lambda: homes.append(1) or True, clear_text=clear,
+                   type_text=lambda t: typed.append(t) or True, deadline_s=3.0, clock=lambda: now[0])
+    assert res == "deadline" and typed == [] and taps == [] and homes == [1], (res, typed, taps, homes)
+    # within the limit the open goes on to typing, as before
+    now[0] = 0.0
+    res = open_app("Clock", spotlight_open=True, read_screen=lambda **kw: [], luma=lambda: b"\x00",
+                   sleep=lambda s: None, tap=lambda x, y: taps.append((x, y)),
+                   home=lambda: True, clear_text=clear, type_text=lambda t: typed.append(t) or True,
+                   deadline_s=30.0, clock=lambda: now[0])
+    assert typed == ["Clock"], (res, typed)
 
 
 if __name__ == "__main__":

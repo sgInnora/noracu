@@ -1,18 +1,22 @@
 node_modules/
 *.png
+!assets/icon-512.png
 .DS_Store
 .env
 *.log
 
 # internal working docs (not for public repo)
 docs/analysis/
-docs/chatgpt-re-findings.md
 
 # demo recording temp
 .demo-video/
 
 # npm pack output
 *.tgz
+
+# Claude Desktop extension builds (npm run build:mcpb)
+dist/
+*.mcpb
 
 # Cowork deliverables (local only)
 OUTPUTS/

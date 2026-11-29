@@ -95,7 +95,7 @@ const J = (r) => JSON.parse(r.text);
     await w.call("ios_key", { key: "escape" }), await w.call("ios_swipe", { from: [1, 1], to: [1] }), await w.call("ios_swipe", { from: [1, 1], to: [2, 2], velocity: "warp" }),
   ];
   check("bad arguments are refused before anything starts, and input tools say nothing was sent", bad.every((r) => r.isError && r.text.endsWith(NOT_SENT)) && w.lines("xcodebuild.log").length === 0 && w.lines("xcrun.log").every((a) => !a.includes("launch")), bad.map((r) => r.text.slice(0, 60)));
-  check("a read with a bad argument carries no delivery wording", /^ERROR: ios_snapshot: max_nodes must be an integer 1-1000$/.test((await w.call("ios_snapshot", { max_nodes: 0 })).text));
+  check("a read with a bad argument carries no delivery wording", /^ERROR: invalid_args: ios_snapshot: max_nodes must be an integer 1-1000$/.test((await w.call("ios_snapshot", { max_nodes: 0 })).text));
 
   const launch = await w.call("ios_launch", { bundle_id: SETTINGS });
   const xb = w.lines("xcodebuild.log"), launchArgv = w.lines("xcrun.log").find((a) => a.includes("launch"));
@@ -171,7 +171,7 @@ const J = (r) => JSON.parse(r.text);
 {
   const w = world({ env: { NORACU_DENY_APPS: SETTINGS } });
   const r = await w.call("ios_launch", { bundle_id: SETTINGS });
-  check("NORACU_DENY_APPS names the bundle id: input_denied, and xcodebuild is not even started", r.isError && /^ERROR: input_denied: "com\.apple\.Preferences" — denied by NORACU_DENY_APPS/.test(r.text) && r.text.endsWith(NOT_SENT) && w.lines("xcodebuild.log").length === 0, r.text);
+  check("NORACU_DENY_APPS names the bundle id: input_denied, and xcodebuild is not even started", r.isError && /^ERROR: input_denied: "com\.apple\.Preferences" is on NORACU_DENY_APPS/.test(r.text) && r.text.endsWith(NOT_SENT) && w.lines("xcodebuild.log").length === 0, r.text);
   const other = await w.call("ios_launch", { bundle_id: "com.example.slow" });
   check("another app is not affected (and one that comes forward late is waited for)", !other.isError && /delivered_verified/.test(other.text), other.text);
   await w.close();
@@ -199,7 +199,7 @@ const J = (r) => JSON.parse(r.text);
   // With an approval file, no input that names the Home Screen goes out — an app in
   // front or not, a runner up or not — and none reaches the runner; ios_home still does
   writeFileSync(file, JSON.stringify({ allow: [SPRINGBOARD, SETTINGS] })); chmodSync(file, 0o600);
-  const SB_DENIED = /^ERROR: input_denied: input that names com\.apple\.springboard \(the Home Screen\) is not sent while app rules are in force \(NORACU_APPROVAL_FILE or NORACU_DENY_APPS\) — not even one tap on a system prompt's button; open apps with ios_launch, go home with ios_home/;
+  const SB_DENIED = /^ERROR: input_denied: input that names com\.apple\.springboard \(the Home Screen\) is not sent while app rules are on \(NORACU_APPROVAL_FILE or NORACU_DENY_APPS\) — open apps with ios_launch, go home with ios_home/;
   const v = world({ env: { NORACU_APPROVAL_FILE: file } });
   const up = await v.call("ios_launch", { bundle_id: SETTINGS });
   const sbTap = await v.call("ios_tap", { bundle_id: SPRINGBOARD, x: 100, y: 100 });
@@ -242,7 +242,7 @@ const J = (r) => JSON.parse(r.text);
   const ro = world({ env: { NORACU_APPROVAL_FILE: file, NORACU_READ_ONLY: "1" } });
   const roKey = await ro.call("ios_key", { bundle_id: SPRINGBOARD, key: "return" });
   check("text and keys named for com.apple.springboard under rules: the stop file answers user_stopped and read-only mode answers that it blocks the tool — not input_denied",
-    halted.isError && /^ERROR: user_stopped/.test(halted.text) && roKey.isError && /blocked by NORACU_READ_ONLY=1/.test(roKey.text), [halted.text.slice(0, 70), roKey.text.slice(0, 70)]);
+    halted.isError && /^ERROR: user_stopped/.test(halted.text) && roKey.isError && /^ERROR: read_only: ios_key is refused under NORACU_READ_ONLY=1/.test(roKey.text), [halted.text.slice(0, 70), roKey.text.slice(0, 70)]);
   await ro.close(); rmSync(file, { force: true });
 }
 {
@@ -252,7 +252,7 @@ const J = (r) => JSON.parse(r.text);
   const shot = await w.call("ios_screenshot", { bundle_id: SPRINGBOARD });
   const status = await w.call("ios_status");
   const lines = (f) => { try { return w.lines(f); } catch { return []; } };
-  check("NORACU_READ_ONLY=1: the six ios_* input tools are blocked; ios_snapshot and ios_screenshot return runner_not_started and the runner is never started; ios_status answers", blocked.every((r) => r.isError && /blocked by NORACU_READ_ONLY=1/.test(r.text)) && read.isError && /^ERROR: runner_not_started: NORACU_READ_ONLY=1 does not start the runner/.test(read.text) && shot.isError && /^ERROR: runner_not_started: NORACU_READ_ONLY=1 does not start the runner/.test(shot.text) && !status.isError && lines("xcodebuild.log").length === 0 && lines("runner.log").length === 0, [blocked[0].text, read.text.slice(0, 120), shot.text.slice(0, 120), status.text.slice(0, 80)]);
+  check("NORACU_READ_ONLY=1: the six ios_* input tools are blocked; ios_snapshot and ios_screenshot return runner_not_started and the runner is never started; ios_status answers", blocked.every((r) => r.isError && /^ERROR: read_only: ios_\w+ is refused under NORACU_READ_ONLY=1 — stop and tell the person/.test(r.text)) && read.isError && /^ERROR: runner_not_started: NORACU_READ_ONLY=1 does not start the runner/.test(read.text) && shot.isError && /^ERROR: runner_not_started: NORACU_READ_ONLY=1 does not start the runner/.test(shot.text) && !status.isError && lines("xcodebuild.log").length === 0 && lines("runner.log").length === 0, [blocked[0].text, read.text.slice(0, 120), shot.text.slice(0, 120), status.text.slice(0, 80)]);
   await w.close();
 }
 
@@ -264,7 +264,7 @@ const J = (r) => JSON.parse(r.text);
   await none.close();
   const unbuilt = world({ built: false });
   const u = await unbuilt.call("ios_snapshot", { bundle_id: SPRINGBOARD });
-  check("no runner build: the answer is the ios-setup command, and xcodebuild is not started", u.isError && u.text === `ERROR: ios_setup_required: no runner build for this device — run: npx noracu ios-setup --team <TeamID> --udid ${UDID}` && unbuilt.lines("xcodebuild.log").length === 0, u.text);
+  check("no runner build: the answer is the ios-setup command, and xcodebuild is not started", u.isError && u.text === `ERROR: ios_setup_required: no runner build for this device — stop and tell the person to run: npx noracu ios-setup --team <TeamID> --udid ${UDID}` && unbuilt.lines("xcodebuild.log").length === 0, u.text);
   await unbuilt.close();
   const refused = world();
   refused.put("runner-mode", "error");

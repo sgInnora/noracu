@@ -3,8 +3,7 @@
 Each gesture is followed by a screenshot hash comparison to confirm the
 screen actually changed. This closes the loop: an action that reports
 success but leaves the screen identical is a dropped event, and callers
-should retry or re-observe — the same observe-act-re-observe discipline
-that OpenAI's Computer Use enforces with its revision mechanism.
+should retry or re-observe.
 """
 
 from __future__ import annotations

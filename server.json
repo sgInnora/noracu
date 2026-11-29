@@ -1,63 +1,63 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.sgInnora/noracu",
-  "description": "Local MCP server: macOS apps and a browser by element index, plus iPhone Mirroring (experimental).",
+  "description": "Local MCP server: operates Mac apps and a browser, yields to keyboard/mouse, and reports delivery.",
   "repository": {
     "url": "https://github.com/sgInnora/noracu",
     "source": "github"
   },
-  "version": "0.3.2",
+  "version": "0.3.3",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "noracu",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "NORACU_READ_ONLY",
-          "description": "Set to 1 for observation only: the tools that read stay, every input tool is refused.",
+          "description": "1 refuses all input, browser_tabs, and the clipboard and notification reads; standalone browser_launch and browser_navigate still work, so a page still loads.",
           "choices": [
             "1"
           ]
         },
         {
           "name": "NORACU_LAYERS",
-          "description": "Comma-separated layers whose tools are listed: mac, browser, iphone. The experimental iPhone layer is on only when named.",
+          "description": "Comma-separated layers whose tools are listed: mac, browser, iphone. The iPhone layers are experimental and off by default; add iphone to enable them. An empty value uses mac,browser. An unknown name stops the server.",
           "default": "mac,browser"
         },
         {
           "name": "NORACU_STOP_FILE",
-          "description": "Path of a file: while it exists, no input is sent.",
+          "description": "Path of a file. While it exists, every input tool, including the browser's, returns user_stopped and sends nothing; delete the file to resume. Observation and browser_launch still work.",
           "format": "filepath"
         },
         {
           "name": "NORACU_APPROVAL_FILE",
-          "description": "Path of a 0600 JSON file {allow, ask, deny} of bundle ids or app names that may receive input.",
+          "description": "Path of a user-owned 0600 JSON file with allow, ask and deny lists of bundle ids or app names for Mac and iPhone input. Unlisted apps return approval_required; a missing or invalid file refuses that input. Browser input is not covered.",
           "format": "filepath"
         },
         {
           "name": "NORACU_DENY_APPS",
-          "description": "Comma-separated bundle ids or app names that never receive input; added to the default list (terminals and IDEs with a terminal)."
+          "description": "Comma-separated bundle ids or app names that never receive Mac or iPhone input, added to the default list (terminals and IDEs with a terminal); a list that starts with none replaces the default. Browser input is not covered."
         },
         {
           "name": "NORACU_USER_IDLE_S",
-          "description": "Seconds without the person's keyboard or mouse input before Mac or iPhone Mirroring input is sent; 0 turns the wait off.",
+          "description": "Seconds without keyboard or mouse input before Mac or iPhone Mirroring input is sent; 0 turns the wait off. Browser and XCUITest input do not wait.",
           "format": "number",
           "default": "2"
         },
         {
           "name": "NORACU_ENABLE_EVAL",
-          "description": "Set to 1 to turn browser_evaluate on. It is off by default because it runs any script in the page.",
+          "description": "Set to 1 to enable browser_evaluate, which runs any JavaScript in the page. Off by default.",
           "choices": [
             "1"
           ]
         },
         {
           "name": "NORACU_ALLOW_CHROME",
-          "description": "Set to 1 to let browser_launch with chrome:true work in your own Chrome instead of a separate profile.",
+          "description": "Set to 1 to let browser_launch with chrome:true work in your own Chrome instead of a separate profile; Chrome's remote-debugging switch must be on too. Off by default.",
           "choices": [
             "1"
           ]

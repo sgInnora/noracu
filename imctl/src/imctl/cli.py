@@ -50,7 +50,7 @@ _MIRROR_NOT_RUNNING_LINE = (
 )
 _MIRROR_STATE_UNKNOWN_LINE = (
     "mirror_state_unknown: could not tell whether iPhone Mirroring is live — "
-    "nothing was sent; retry, or call phone_status"
+    "nothing was sent; call phone_status, and if it stays unknown, stop and tell the person"
 )
 
 # One line, one exit code for every capture failure. The pixels a check
@@ -179,8 +179,8 @@ def _refuse_off_screen(x: float, y: float, *, measure: bool) -> int | None:
         x0, y0, x1, y1 = rect
         print(
             f"out_of_screen: ({_num(x)},{_num(y)}) is on the iPhone Mirroring window's margin, not on the "
-            f"phone screen (x {x0:.3f}-{x1:.3f}, y {y0:.3f}-{y1:.3f}): a click there goes to the window's "
-            f"own controls or nowhere; nothing was sent",
+            f"phone screen (x {x0:.3f}-{x1:.3f}, y {y0:.3f}-{y1:.3f}) — call phone_screenshot and pass 0-1 "
+            f"coordinates inside the screen; nothing was sent",
             file=sys.stderr,
         )
         return 2
@@ -200,8 +200,7 @@ def _refuse_off_screen(x: float, y: float, *, measure: bool) -> int | None:
     print(
         f"out_of_screen: ({_num(x)},{_num(y)}) may be on the iPhone Mirroring window's margin: the phone "
         f"screen's edges are not known ({_EDGES_UNTRUSTED}), and while they are not, a point outside x {x0:.3f}-{x1:.3f}, "
-        f"y {y0:.3f}-{y1:.3f} is not sent — the strip above the screen holds the window's own controls; "
-        f"nothing was sent. Move the pointer off the top of the mirror window and try again, or aim further inside",
+        f"y {y0:.3f}-{y1:.3f} is not sent — call phone_screenshot and aim further inside; nothing was sent",
         file=sys.stderr,
     )
     return 2
@@ -210,7 +209,7 @@ def _refuse_off_screen(x: float, y: float, *, measure: bool) -> int | None:
 def _mirror_not_live(overlay: dict) -> int:
     label = overlay.get("overlay") or "overlay shown"
     print(
-        f"mirror_not_live: {label} — call phone_launch (or imctl resume) first",
+        f"mirror_not_live: {label} — call phone_launch first",
         file=sys.stderr,
     )
     return 3
@@ -481,8 +480,8 @@ def _refuse_collapsed(asked) -> int:
     print(
         f"out_of_screen: the swipe from ({_num(asked[0])},{_num(asked[1])}) to ({_num(asked[2])},{_num(asked[3])}) "
         f"starts or ends on the iPhone Mirroring window's margin, or where it may be: with its points moved "
-        f"onto the phone screen it would be shorter than a swipe (under about {_MIN_MOVED_SWIPE_PT:g} pt) — a press, "
-        f"not a swipe; nothing was sent",
+        f"onto the phone screen it would be shorter than a swipe (under about {_MIN_MOVED_SWIPE_PT:g} pt): a press, "
+        f"not a swipe — call phone_screenshot and start and end it inside the screen; nothing was sent",
         file=sys.stderr,
     )
     return 2
@@ -672,7 +671,7 @@ def _cmd_type(args) -> int:
     print(
         "type_not_confirmed: the paste did not show on screen within the 2.5s "
         f"confirmation window{watched} — {advice}; the clipboard still holds the "
-        "typed text and your previous clipboard was not restored",
+        "typed text and the person's previous clipboard was not restored",
         file=sys.stderr,
     )
     return 4
@@ -870,7 +869,7 @@ def _open_and_report(args) -> int:
         if os.environ.get("NORACU_TOPHIT_LABELS", "").strip():
             print(f"app not found: {args.app!r} (Spotlight showed no Top Hit labelled "
                   f"{', '.join(repr(x) for x in gestures.TOP_HIT_LABELS)} — no app by that "
-                  f"name, or NORACU_TOPHIT_LABELS does not match your iPhone's label){stuck}")
+                  f"name, or NORACU_TOPHIT_LABELS does not match the iPhone's label){stuck}")
         else:
             # 2026-11-08: the top-field Spotlight shows no Top Hit header at all; there the
             # evidence is the field completing the name with "— Open"
@@ -926,6 +925,12 @@ def _open_and_report(args) -> int:
                  else "the clipboard was put back unless something else had copied meanwhile")
               + "; retry phone_open", file=sys.stderr)
         return 6
+    if result == "not_cleared":
+        print(f"open_not_confirmed: Spotlight's search field still showed earlier text after it was "
+              f"cleared twice (empty, it reads \"Search or Ask\" or \"Search\" — in English only), so {args.app!r} "
+              f"was not typed after that text and nothing was tapped; {home_note}; retry phone_open",
+              file=sys.stderr)
+        return 4
     if result == "clipboard_changed":
         print(f"open_not_confirmed: another app or device changed the clipboard before ⌘V, so "
               f"{args.app!r} was not pasted or tapped and the new clipboard was left as it is; "
@@ -971,17 +976,16 @@ def _cmd_launch(_args) -> int:
         if is_setup_screen():
             # A welcome / setup screen is the user's to finish; nothing was clicked.
             print(
-                "mirror_setup_required: iPhone Mirroring is showing a setup or welcome "
-                "screen (its window is not phone-shaped) — finish it in the iPhone "
-                "Mirroring window yourself (noracu never clicks through setup screens), "
+                "mirror_setup_required: iPhone Mirroring shows a setup or welcome screen — stop "
+                "and tell the person to finish it (noracu never clicks through setup screens), "
                 "then call phone_launch again",
                 file=sys.stderr,
             )
             return 3
         print(
-            "mirror_not_live: iPhone Mirroring is not live yet — if it shows a paused "
-            "notice, lock the iPhone and keep it near the Mac; if it is reconnecting, wait "
-            "a few seconds and check phone_status; then call phone_launch again",
+            "mirror_not_live: iPhone Mirroring is not live yet — paused: tell the person to lock "
+            "the iPhone and keep it near the Mac; reconnecting: call phone_status in a few "
+            "seconds; then phone_launch again",
             file=sys.stderr,
         )
         return 3
@@ -1130,7 +1134,7 @@ def _run(args) -> int:
         return args.func(args)
     except input.KeyboardLayoutMismatch as exc:
         # raised before any event was posted or the clipboard was written
-        print(f"keyboard_layout: {exc}", file=sys.stderr)
+        print(f"keyboard_layout: {exc} — stop and tell the person; do not retry", file=sys.stderr)
         return 2
     except input.FocusLost as exc:
         # The frontmost check failed right before an event — either

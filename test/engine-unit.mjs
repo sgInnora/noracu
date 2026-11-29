@@ -1,6 +1,7 @@
 // CI-safe unit tests of the Mac accessibility engine's pure logic (src/mac-ax.js) — no macOS needed.
 // The engine runs in node:vm with stub bridges and a fake accessibility tree (test/engine-harness.mjs).
 // Run: node test/engine-unit.mjs
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { loadEngine, el, reparent, installApp, targetOf, makeChecker } from "./engine-harness.mjs";
@@ -635,6 +636,13 @@ const nodeAt = (res, pred) => res.nodes.find(pred);
 {
   const ctx = loadEngine(ENGINE);
   const m = (v, f) => ctx.matches(v, f);
+  // role is a whole role name (as the tool description says), AX prefix optional: "combo" finds no AXComboBox
+  const combo = { AXRole: "AXComboBox", AXTitle: "font size" };
+  check("engine: role matches a whole role name, with or without AX, not part of one",
+    m(combo, { role: "combobox" }) === true && m(combo, { role: "AXComboBox" }) === true && m(combo, { role: "combo" }) === false && m(combo, { role: "box" }) === false);
+  const findRow = (readFileSync(new URL("../docs/tools.md", import.meta.url), "utf8").split("\n").find((l) => l.startsWith("| `mac_find`")) || "");
+  check("mac_find's description (docs/tools.md) says role is a whole role name and the substring match is for the other fields",
+    /role \(whole name/.test(findRow) && /all but role match case-insensitive substrings/.test(findRow), findRow.slice(0, 200));
   check("engine: text exact matches the title alone", m({ AXRole: "AXButton", AXTitle: "Save" }, { text: "save", exact: true }) === true);
   check("engine: text exact matches the value alone", m({ AXRole: "AXStaticText", AXValue: "Loading" }, { text: "Loading", exact: true }) === true);
   check("engine: text exact rejects a longer string", m({ AXRole: "AXButton", AXTitle: "Save As…" }, { text: "Save", exact: true }) === false);
@@ -696,6 +704,25 @@ const nodeAt = (res, pred) => res.nodes.find(pred);
     ]);
     const { calls } = installApp(ctx, { pid: 70, name: "TextEdit", bundle: "com.apple.TextEdit", windows: [], menubar });
 
+    // a disabled-looking item that changed nothing: in an app in the background the note says what to do
+    const ownFront = ctx.frontApp;
+    ctx.frontApp = () => ({ pid: 999, name: "Other", bundle: "x.other" });
+    const rBack = ctx.opMenu({ op: "menu", app: "TextEdit", command: "Edit > Paste", deny_chords: DENY });
+    ctx.frontApp = () => ({ pid: 70, name: "TextEdit", bundle: "com.apple.TextEdit" });
+    const rFront = ctx.opMenu({ op: "menu", app: "TextEdit", command: "Edit > Paste", deny_chords: DENY });
+    check("menu: a disabled item that changed nothing — in the background the note says to bring the app forward; frontmost it does not",
+      /nothing observable changed — TextEdit is in the background/.test(rBack.note || "") && /mac_app, action activate/.test(rBack.note || "")
+      && /nothing observable changed$/.test(rFront.note || ""), JSON.stringify({ back: rBack.note, front: rFront.note }));
+    ctx.frontApp = ownFront;
+    calls.length = 0; // the policy cases below count presses from zero
+    // the disabled note never replaces another note and never says "nothing changed" over a change it saw
+    const te = { pid: 70, name: "TextEdit" }, other = { pid: 999 };
+    const keepInput = ctx.disabledNote(false, { delivery: "delivered_unverified", note: "the focused element changed, but the keyboard or mouse was used meanwhile", changed: [] }, te, other);
+    const keepWeak = ctx.disabledNote(false, { delivery: "delivered_unverified", changed: ["frontmost"] }, te, other);
+    const plain = ctx.disabledNote(false, { delivery: "delivered_unverified", changed: [] }, te, te);
+    const enabled = ctx.disabledNote(true, { delivery: "delivered_unverified", changed: [] }, te, other);
+    check("menu: the disabled note is left out when another note was set or a (weak) change was seen, and for an enabled item",
+      keepInput === null && keepWeak === null && enabled === null && /nothing observable changed$/.test(plain || ""), JSON.stringify({ keepInput, keepWeak, plain, enabled }));
     const rLockDeny = ctx.opMenu({ op: "menu", app: "TextEdit", command: "Lock Screen", deny_chords: DENY });
     check("menu policy: Lock Screen (bar 0) refused without force",
       rLockDeny.ok === false && rLockDeny.code === "POLICY_DENIED" && rLockDeny.delivery === "not_delivered" && calls.length === 0,
@@ -2091,6 +2118,22 @@ const nodeAt = (res, pred) => res.nodes.find(pred);
   check("cgTopAt — Notification Center's overlay covers only its banners; when they cannot be told, everything",
     mid === null && onBanner?.owner === "Notification Center" && dock?.owner === "Dock" && unsure?.owner === "Notification Center",
     JSON.stringify({ mid, onBanner, dock, unsure }));
+}
+
+{
+  // device run 2026-11-25: the window server can draw the pointer as a window of its own ("Cursor", layer
+  // 2147483630) right at the point the last click left it; a click there again must still find the window below
+  const ctx = loadEngine(ENGINE);
+  const win = (owner, pid, layer, b, wid) => ({ kCGWindowOwnerName: owner, kCGWindowOwnerPID: pid, kCGWindowLayer: layer, kCGWindowAlpha: 1, kCGWindowNumber: wid, kCGWindowBounds: { X: b[0], Y: b[1], Width: b[2], Height: b[3] } });
+  const rows = [win("Window Server", 400, 2147483630, [398, 376, 23, 22], 3), win("Window Server", 400, 24, [0, 0, 2560, 30], 4), win("TextEdit", 30, 0, [160, 140, 500, 400], 90)];
+  const box = (v) => ({ isNil: () => v === undefined, js: v, objectForKey: (k) => box(v?.[k]) });
+  ctx.cast = () => ({ count: rows.length, objectAtIndex: (i) => box(rows[i]) });
+  ctx.ks = (k) => k;
+  ctx.displays = () => [{ frame: [0, 0, 2560, 1440] }];
+  const atPointer = ctx.cgTopAt(410, 387), menuBar = ctx.cgTopAt(410, 10);
+  check("cgTopAt — the pointer's own window at the click point is skipped (the window below is on top); the menu bar still counts",
+    atPointer?.owner === "TextEdit" && atPointer?.wid === 90 && menuBar?.owner === "Window Server" && menuBar?.layer === 24,
+    JSON.stringify({ atPointer, menuBar }));
 }
 
 {

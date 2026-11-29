@@ -18,6 +18,41 @@ const VERSION = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).ver
 // "not found" answer names.
 export const CLICLICK_PLACES = ["/opt/homebrew/bin/cliclick", "/usr/local/bin/cliclick"];
 export function defaultCliclick(exists = existsSync) { return CLICLICK_PLACES.find((p) => exists(p)) || CLICLICK_PLACES[0]; }
+// What macOS counts when noracu reads the screen or acts on an app. Claude Desktop starts each local server as a
+// process of its own, through a launcher in Claude.app/Contents/Helpers: what that launcher started (the node of a
+// configuration, or npx, a shell or a version manager's shim in front of it) counts, for itself and for everything it
+// starts in turn, noracu included; an extension counts as Claude Desktop's helper process. Under Cursor, or a
+// terminal running Claude Code, the app counts. execPath: the server's process.execPath; ancestors: the executables
+// of its parent, its parent's parent and on up, as far as they were read (one path is taken as the parent's).
+export function grantTarget(execPath = "", ancestors = []) {
+  const chain = (Array.isArray(ancestors) ? ancestors : [ancestors]).map(String);
+  const helper = String(execPath).match(/\/Claude\.app\/Contents\/Frameworks\/(Claude Helper[^/]*)\.app\//);
+  if (helper) return { kind: "extension", name: `"${helper[1]}"`, why: "the process Claude Desktop runs this extension in; turning on Claude is not enough", reopen: "Claude Desktop" };
+  const at = chain.findIndex((p) => /\/Claude\.app\/Contents\/Helpers\//.test(p));
+  if (at >= 0) {
+    // the launcher's own child: noracu itself, or what stands between them
+    const exe = at === 0 ? String(execPath) : chain[at - 1];
+    const shown = exe.length > 60 ? `…${exe.slice(-59)}` : exe;
+    const program = exe.split("/").pop() || "node";
+    return { kind: "node", program, name: `${program} (${shown})`, why: "Claude Desktop starts noracu with it as a process of its own; turning on Claude is not enough", reopen: "Claude Desktop" };
+  }
+  return { kind: "host", name: "the MCP host app (Claude Desktop, Cursor or the terminal, not node)", why: "", reopen: "the host" };
+}
+// mac_status's hint when a permission is off: off names the permissions ("Accessibility", "Screen Recording"), t is
+// grantTarget's answer
+export function permissionHint(off, t) {
+  const what = off.join(" and ");
+  return t.kind === "host" ? `the person grants ${what} to the MCP host app (Claude Desktop, Cursor or the terminal — not to node), then quits and reopens the host`
+    : `the person turns on ${what} for ${t.name} (${t.why}), then quits and reopens ${t.reopen}`;
+}
+// permission_denied's text after its code when Accessibility is off under Claude Desktop (t: grantTarget's node or
+// extension answer; the host's case keeps the engine's text). The program by name, mac_status for its path and the
+// pane: with the code and the delivery marker it stays within 240 characters (a name over 32 characters is cut).
+export function permissionDenied(t) {
+  const name = t.program || t.name;
+  const who = name.length > 32 ? `${name.slice(0, 31)}…` : name;
+  return `Accessibility is off for ${who} — stop and tell the person to turn it on (mac_status says which and where) and reopen ${t.reopen}; do not retry until then`;
+}
 const ISSUES = "https://github.com/sgInnora/noracu/issues/new/choose";
 // the settings the server accepts (server.mjs LAYERS, PHONE_BACKEND); a value it would refuse or replace is not copied
 // into a configuration
@@ -42,16 +77,18 @@ function stableNodePath() {
   return real;
 }
 
-export const HELP = `noracu ${VERSION} — a local MCP server: macOS apps and a browser by element index, plus iPhone (experimental).
+export const HELP = `noracu ${VERSION} — local MCP server: operates Mac apps and a browser, yields to keyboard/mouse, and reports delivery.
+The iPhone layers (Mirroring and XCUITest) are experimental and off by default.
 
 It is started by an MCP client (Claude Desktop, Claude Code, Cursor), not by hand: it speaks JSON-RPC on stdin / stdout.
 
   noracu                 the MCP server on stdio (what a client runs)
-  noracu doctor          check this machine and print the client configuration with absolute paths
-                         (also: noracu --doctor); exits 1 when something the server needs is missing
+  noracu doctor          check this machine and print the client configuration with absolute paths;
+                         exits 1 when something the server needs is missing
   noracu doctor --json   the same as JSON
-  noracu ios-setup …     build the on-device runner of the XCUITest iPhone backend
+  noracu ios-setup …     build the runner for the experimental XCUITest backend (see noracu ios-setup --help)
   noracu --version       print the version
+  noracu --help          print this text
 
 Documentation: https://github.com/sgInnora/noracu#readme
 `;
@@ -98,6 +135,8 @@ export async function collect(env = process.env, sys = {}) {
     ...(cliclickUse || !needsCliclick ? [] : ["cliclick: not found — brew install cliclick"]),
     ...(layersOk ? [] : [`NORACU_LAYERS=${JSON.stringify(env.NORACU_LAYERS.slice(0, 40))}: not a comma-separated list of mac, browser, iphone — the server would not start; left out of the configuration`]),
     ...(backendOk ? [] : [`NORACU_PHONE_BACKEND=${JSON.stringify(env.NORACU_PHONE_BACKEND.slice(0, 20))}: not mirror or xcuitest — left out of the configuration`]),
+    // with downloads turned off, a missing Chromium is missing: browser_launch would refuse instead of fetching it
+    ...(env.NORACU_DISABLE_AUTO_INSTALL === "1" && layers.includes("browser") && !browser.installed ? ["Chromium: not installed, and NORACU_DISABLE_AUTO_INSTALL=1 keeps browser_launch from downloading it — npx playwright install chromium"] : []),
   ];
   // a line for a bug report: versions and what was found, no path and no user name
   const report = `noracu ${VERSION} · node ${process.version} · ${platform === "darwin" ? `macOS ${macos || "?"}` : platform} ${process.arch} · cliclick ${cliclickUse ? "found" : "missing"} · Chromium ${browser.installed ? "installed" : "not installed"} · layers ${layersSet && layersOk ? env.NORACU_LAYERS.trim() : "mac,browser (default)"}${backendSet && backendOk ? ` · iPhone backend ${env.NORACU_PHONE_BACKEND.trim().toLowerCase()}` : ""}`;
@@ -125,17 +164,26 @@ export function render(d) {
     d.platform.ok ? "" : d.platform.needed === false ? "NORACU_LAYERS=browser: the browser layer does not need macOS" : "the Mac and iPhone layers need macOS; start the server with NORACU_LAYERS=browser to use the browser layer alone"));
   out.push(row("cliclick", d.cliclick.found ? d.cliclick.path : `not at ${d.cliclick.path}`,
     d.cliclick.found ? (d.cliclick.path !== d.cliclick.default ? "not where the server looks by default — the configuration below passes it as NORACU_CLICLICK" : "") : d.cliclick.elsewhere ? (d.cliclick.elsewhere === d.cliclick.default ? `found at ${d.cliclick.elsewhere}, where the server looks by default — the configuration below leaves NORACU_CLICLICK out` : `found at ${d.cliclick.elsewhere} — the configuration below passes it as NORACU_CLICLICK`) : d.cliclick.needed === false ? "not needed: NORACU_LAYERS leaves the Mac layer out" : "physical Mac input needs it (mac_key, mac_drag, physical clicks and typing): brew install cliclick. Reading and semantic actions work without it."));
+  const noFetch = d.problems.some((p) => p.startsWith("Chromium:"));
   out.push(row("browser", d.browser.installed ? "Playwright's Chromium is installed" : "Playwright's Chromium is not installed yet",
-    d.browser.installed ? "" : d.browser.error ? `playwright could not be loaded: ${d.browser.error}` : "the first browser_launch downloads it (the one download noracu makes); or run: npx playwright install chromium"));
-  out.push(row("layers", d.layers, d.config.mcpServers.noracu.env?.NORACU_LAYERS ? "set in this shell — the configuration below passes it as NORACU_LAYERS" : d.problems.some((p) => p.startsWith("NORACU_LAYERS")) ? "not valid — the server would not start with it; the configuration below leaves it out" : "NORACU_LAYERS=mac,browser,iphone turns the experimental iPhone layer on"));
+    d.browser.installed ? "" : d.browser.error ? `playwright could not be loaded: ${d.browser.error}` : noFetch ? "NORACU_DISABLE_AUTO_INSTALL=1 keeps browser_launch from downloading it: run npx playwright install chromium" : "the first browser_launch downloads it (or run npx playwright install chromium)"));
+  out.push(row("layers", d.layers === "mac,browser (default)" ? "mac,browser (default; the iPhone layers are experimental and off by default)" : d.layers, d.config.mcpServers.noracu.env?.NORACU_LAYERS ? "set in this shell — the configuration below passes it as NORACU_LAYERS" : d.problems.some((p) => p.startsWith("NORACU_LAYERS")) ? "not valid — the server would not start with it; the configuration below leaves it out" : ""));
   out.push(row("server", d.server.path, d.server.in_npx_cache ? "this copy is in npx's cache, which npm may clear: for a client configuration that keeps working, install it in a folder you keep (npm install noracu) and run doctor from there" : ""));
-  out.push("", "macOS permissions (Accessibility, Screen Recording) are granted to the app that runs noracu — Claude Desktop,",
-    "Cursor, or your terminal for Claude Code — not to node, and they apply after that app is quit and reopened.",
-    "This check cannot see them from here: once the client is set up, ask it to call mac_status.", "",
-    "Claude Desktop (~/Library/Application Support/Claude/claude_desktop_config.json) and Cursor (~/.cursor/mcp.json):", "",
+  // the verdict right under the checks: what is missing, each with the command that fixes it
+  const human = (p) => (p.startsWith("cliclick:") ? "cliclick — run brew install cliclick (or set NORACU_CLICLICK)"
+    : p.startsWith("Chromium:") ? "Chromium — run npx playwright install chromium (NORACU_DISABLE_AUTO_INSTALL=1 keeps browser_launch from downloading it)"
+    : p.startsWith("node:") ? "Node 20 or later"
+    : p.startsWith("system:") ? "macOS — the Mac and iPhone layers need it (NORACU_LAYERS=browser runs the browser layer alone)" : p);
+  const head = d.problems.every((p) => !p.startsWith("NORACU_")) ? "Missing" : "Missing or not valid";
+  out.push("", d.ok ? "Nothing is missing." : d.problems.length === 1 ? `${head}: ${human(d.problems[0])}` : `${head}:\n${d.problems.map((p) => `  - ${human(p)}`).join("\n")}`);
+  out.push("", "macOS permissions (Accessibility, Screen & System Audio Recording) go to what macOS sees running noracu:",
+    "with Claude Desktop, the node in its configuration (Claude Desktop starts each server as a process of its own);",
+    "with Cursor, Cursor; with Claude Code, the terminal. They apply after the client is quit and reopened. This check",
+    "cannot see them from here: once the client is set up, ask it to call mac_status.", "",
+    "Claude Desktop (~/Library/Application Support/Claude/claude_desktop_config.json) and Cursor (~/.cursor/mcp.json):",
+    "add this entry under \"mcpServers\", then quit and reopen the client.", "",
     JSON.stringify(d.config, null, 2), "", "Claude Code (for every project of yours; drop `-s user` to add it to the current project only):", "", `  ${d.claude_code}`, "");
-  out.push(d.ok ? "Nothing is missing." : `Missing or not valid (exit code 1):\n${d.problems.map((p) => `  - ${p}`).join("\n")}`, "",
-    `Something does not work? Open an issue at ${ISSUES} with the tool, the steps, and this line (it holds no path or user name):`, "", `  ${d.report}`, "");
+  out.push(`Something does not work? Open an issue at ${ISSUES} with the tool, the steps, and this line (it holds no path or user name):`, "", `  ${d.report}`, "");
   return out.join("\n");
 }
 

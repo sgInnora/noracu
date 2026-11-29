@@ -118,7 +118,7 @@ delete process.env.NORACU_DENY_APPS;
   for (const [b, n] of [["com.microsoft.VSCode", "Code"], ["com.todesktop.230313mzl4w4u92", "Cursor"], ["com.exafunction.windsurf", "Windsurf"], ["dev.zed.Zed", "Zed"], ["com.jetbrains.pycharm", "PyCharm"], ["com.google.android.studio", "Android Studio"]]) {
     const r = evaluateApproval({ bundleId: b, appName: n });
     assert.equal(r.verdict, "deny", `${n} denied by default`);
-    assert.ok(/IDEs with a terminal/.test(r.reason), "the reason names the default list with IDEs");
+    assert.ok(/default deny list of terminals and IDEs/.test(r.reason), "the reason names the default list with IDEs");
   }
   assert.equal(evaluateApproval({ bundleId: "com.example.fork", appName: "PyCharm Community Edition" }).verdict, "deny", "a JetBrains IDE by name, with an edition suffix");
   // editions and channels

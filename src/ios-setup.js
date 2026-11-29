@@ -16,16 +16,25 @@ import { fileURLToPath } from "node:url";
 import * as iosApi from "./ios-xcuitest.js";
 
 const PROJECT = join(dirname(fileURLToPath(import.meta.url)), "..", "ios-runner", "NoracuRunner.xcodeproj");
-export const USAGE = `usage: noracu ios-setup --team <TeamID> [--udid <udid>] [--bundle-prefix <prefix>] [--register-device]
+export const USAGE = `noracu ios-setup — build the XCUITest runner for the iPhone layer (experimental and off by default)
+
+usage: noracu ios-setup --team <TeamID> [--udid <udid>] [--bundle-prefix <prefix>] [--register-device]
        noracu ios-setup --udid <simulator udid>
 
-Builds noracu's on-device runner (a UI-test bundle, source in ios-runner/) for one device and leaves it in
-~/.noracu/ios-runner/<udid>. Then start the MCP server with NORACU_PHONE_BACKEND=xcuitest.
+Builds noracu's runner (a UI-test bundle, source in ios-runner/) for one iPhone or one booted iOS Simulator and leaves
+it in ~/.noracu/ios-runner/<udid> (NORACU_IOS_RUNNER_DIR names another folder). Requires Xcode; an iPhone also needs
+a developer team, Developer Mode, and to be unlocked.
+
+This command does not enable the iPhone layer. To use the runner, start the MCP server with both
+NORACU_LAYERS=mac,browser,iphone and NORACU_PHONE_BACKEND=xcuitest.
 
   --team <TeamID>          your Apple developer team (10 characters); needed for an iPhone, not for a simulator
-  --udid <udid>            the device; may be left out when exactly one iPhone is connected
+  --udid <udid>            the iPhone or the booted simulator; may be left out when exactly one iPhone is connected
   --bundle-prefix <p>      bundle identifier prefix for the runner (default: dev.noracu.<teamid>)
-  --register-device        let Xcode register this iPhone in the team if it is not registered yet`;
+  --register-device        let Xcode register this iPhone in the team if it is not registered yet
+  --help                   print this text
+
+More: https://github.com/sgInnora/noracu/blob/main/docs/iphone.md`;
 
 const TEAM_RE = /^[A-Z0-9]{10}$/, PREFIX_RE = /^(?=.{3,101}$)[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*$/;   // parts between single dots: none empty
 
@@ -167,6 +176,6 @@ export async function main(argv, { log = (s) => process.stdout.write(s + "\n"), 
     }
   }
   try { writeFileSync(stampPath, JSON.stringify({ prefix: want, built: new Date().toISOString() }) + "\n", { mode: 0o600 }); } catch { /* the next build cleans up instead */ }
-  log(`Built: ${xctestrun}${unchecked}\nNext: start the MCP server with NORACU_PHONE_BACKEND=xcuitest${o.udid ? ` and NORACU_IOS_UDID=${device.udid}` : ""} in its environment, keep the iPhone unlocked, and call ios_status.`);
+  log(`Built: ${xctestrun}${unchecked}\nNext: start the MCP server with NORACU_LAYERS=mac,browser,iphone and NORACU_PHONE_BACKEND=xcuitest${o.udid ? ` and NORACU_IOS_UDID=${device.udid}` : ""} in its environment, keep the iPhone unlocked, and call ios_status.`);
   return 0;
 }

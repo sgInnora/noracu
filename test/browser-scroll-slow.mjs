@@ -5,7 +5,7 @@
 // scroll that went through, verified the late scroll of the call before as its own, and missed a navigation the
 // wheel started. macOS only (taskpolicy); nothing here touches this Mac's keyboard, mouse or screen (the browsers
 // are headless). Run: node test/browser-scroll-slow.mjs
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -99,17 +99,39 @@ const WEB = `http://127.0.0.1:${web.address().port}`;
 // while both commit
 const chainA = html("chain-a.html", `<body style='height:6000px;margin:0'><p>a</p><script>addEventListener('wheel', (e) => { e.stopImmediatePropagation(); location.href = '${WEB}/chain-b'; const t = Date.now(); while (Date.now() - t < 2000) {} }, { capture: true });</script></body>`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Chrome for Testing in headless mode, the back-forward cache on as in a person's own Chrome, its DevTools on a port
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } };
+// A process that this test started, ended with the processes it started in turn (its children, as pgrep -P lists
+// them) and waited for, limitMs at most. It is stopped first, so that it starts no more of them while they are
+// listed; then all of them get SIGKILL. One that has exited already is not signalled at all: its pid may be
+// another process's by now (its children, if any, have gone to launchd and end on their own).
+// → { kids: how many there were, left: how many of them and it are not gone }
+async function endTree(p, exited, limitMs = 5000) {
+  let kids = [];
+  if (p.exitCode === null && p.signalCode === null) {
+    p.kill("SIGSTOP");
+    try { kids = execFileSync("/usr/bin/pgrep", ["-P", String(p.pid)], { encoding: "utf8" }).split("\n").filter(Boolean).map(Number); } catch { /* none */ }
+    p.kill("SIGKILL");
+    for (const pid of kids) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+  }
+  const until = Date.now() + limitMs;
+  let timer;
+  await Promise.race([exited, new Promise((r) => { timer = setTimeout(r, limitMs); })]);
+  clearTimeout(timer);
+  while (kids.some(alive) && Date.now() < until) await sleep(25);
+  return { kids: kids.length, left: kids.filter(alive).length + (p.exitCode === null && p.signalCode === null ? 1 : 0) };
+}
+// Chrome for Testing in headless mode, the back-forward cache on as in a person's own Chrome, its DevTools on a port.
+// stop() ends it with its helper processes and waits for them before it removes the profile. Its crash handlers
+// are not among them (they leave its process tree as they start, and end by themselves some 40 ms after it), so
+// the removal is retried, and a profile left in the temporary folder does not fail the run.
 async function cachingChrome() {
   const prof = mkdtempSync(join(tmpdir(), "noracu-bf-"));
   const p = spawn(chromium.executablePath(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${prof}`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", `${WEB}/start`], { stdio: "ignore" });
-  // its helper processes go a moment after it and can still write to the profile: wait for it to exit, retry the
-  // removal, and let a profile left in the temporary folder not fail the run
   const exited = new Promise((r) => p.once("exit", r));
   const stop = async () => {
-    try { p.kill("SIGKILL"); } catch { /* gone */ }
-    await Promise.race([exited, sleep(5000)]);
+    const ended = await endTree(p, exited);
     try { rmSync(prof, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } catch { /* left in tmp */ }
+    return ended;
   };
   for (let i = 0; i < 150; i++) {
     try {
@@ -150,6 +172,27 @@ function server(background) {
 
 const results = [];
 const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? "✅" : "❌"} ${name} | ${String(detail).replace(/\s+/g, " ").slice(0, 700)}`); };
+// the clean-up itself, on a shell whose child would outlive it (as a Chrome helper could): both end
+{
+  const sh = spawn("/bin/sh", ["-c", "sleep 30 & wait"], { stdio: "ignore" });
+  const shExited = new Promise((r) => sh.once("exit", r));
+  let kid = 0;
+  for (let i = 0; i < 80 && !kid; i++) { await sleep(25); try { kid = Number(execFileSync("/usr/bin/pgrep", ["-P", String(sh.pid)], { encoding: "utf8" }).trim()); } catch { /* not yet */ } }
+  const ended = await endTree(sh, shExited);
+  check("this test's clean-up ends a process together with the processes it started: a shell and its sleep 30, which a SIGKILL to the shell alone leaves running", kid > 0 && ended.kids === 1 && ended.left === 0 && !alive(kid), JSON.stringify({ kid, ...ended }));
+  if (kid && alive(kid)) process.kill(kid, "SIGKILL");
+}
+// … and leaves alone one that has exited already: its pid may be another process's by now (a live sleep 30 stands
+// in for that one here)
+{
+  const other = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+  await sleep(100);
+  const gone = { pid: other.pid, exitCode: 0, signalCode: null, kill: () => { throw new Error("signalled"); } };
+  const ended = await endTree(gone, Promise.resolve());
+  await sleep(200);
+  check("this test's clean-up does not signal a process that has exited (its pid may be another's by now)", other.exitCode === null && other.signalCode === null && ended.kids === 0 && ended.left === 0, JSON.stringify({ ...ended, other: [other.exitCode, other.signalCode] }));
+  other.kill("SIGKILL");
+}
 for (const background of [false, true]) {
   const how = background ? "at background priority" : "as usual";
   const s = server(background);
@@ -327,7 +370,8 @@ for (const background of [false, true]) {
       check(`${how}: a page brought back from the back-forward cache keeps the doubt of a wheel it had: the next scroll there is not verified`, back.includes("/bf-a true") && b1.includes("did not move") && b1.includes("delivery=delivered_unverified") && /scrollY 0 → [1-9]/.test(b2) && b2.includes("an earlier wheel that may have reached this page was not verified") && b2.includes("delivery=delivered_unverified"), `${at.slice(0, 80)} || ${b1} || ${back} || ${b2}`);
       await s.call("browser_close");
     } finally {
-      await bf.stop();
+      const ended = await bf.stop();
+      check(`${how}: the Chrome of that case is gone once it is stopped, and so are its helper processes`, ended.kids > 0 && ended.left === 0, JSON.stringify(ended));
     }
   } finally {
     await s.close();

@@ -177,15 +177,15 @@ export function createIosSession({
     const d = runner?.device;
     if (!d || d.simulated || (!force && now() - lockOkAt <= LOCK_FRESH_MS)) return null;
     const lock = await api.lockState(d.udid);
-    if (!lock.ok) return { error: "lock_unknown", message: `could not read the iPhone's lock state (${lock.message}) — refused (fail closed)` };
-    if (lock.locked) return { error: "device_locked", message: "the iPhone is locked — unlock it" };
+    if (!lock.ok) return { error: "lock_unknown", message: `could not read the iPhone's lock state (${String(lock.message).slice(0, 80)}), so it counts as locked — stop and tell the person to check the iPhone; do not retry` };
+    if (lock.locked) return { error: "device_locked", message: "the iPhone is locked — stop and tell the person to unlock it" };
     lockOkAt = now();
     return null;
   }
 
   async function startOnce() {
     // observation-only mode never starts the runner: a starting runner puts its own app in front of whatever the iPhone shows
-    if (readOnly) return { ok: false, error: "runner_not_started", message: "NORACU_READ_ONLY=1 does not start the runner: starting it puts the runner's own app in front of whatever the iPhone shows — ios_status still answers; unset NORACU_READ_ONLY to read the screen" };
+    if (readOnly) return { ok: false, error: "runner_not_started", message: "NORACU_READ_ONLY=1 does not start the runner, which would put its own app in front of what the iPhone shows — call ios_status, or stop and tell the person" };
     const g = gen;   // read before anything is waited for: a shutdown during any wait below stops this start
     const shut = { ok: false, error: "runner_start_failed", message: "the session was shut down while the runner was starting" };
     // two test sessions on one device at once do not work: a runner that was stopped must be gone first
@@ -201,12 +201,12 @@ export function createIosSession({
     if (!bind.ok) return bind;
     if (!device.simulated) {
       const lock = await api.lockState(device.udid);
-      if (!lock.ok) return { ok: false, error: "lock_unknown", message: `could not read the iPhone's lock state (${lock.message})` };
-      if (lock.locked) return { ok: false, error: "device_locked", message: "the iPhone is locked — unlock it" };
+      if (!lock.ok) return { ok: false, error: "lock_unknown", message: `could not read the iPhone's lock state (${String(lock.message).slice(0, 80)}) — stop and tell the person to check the iPhone; do not retry` };
+      if (lock.locked) return { ok: false, error: "device_locked", message: "the iPhone is locked — stop and tell the person to unlock it" };
       lockOkAt = now();
     }
     const xctestrun = await api.findXctestrun(join(dir, device.udid));
-    if (!xctestrun) return { ok: false, error: "ios_setup_required", message: `no runner build for this device — run: npx noracu ios-setup ${device.simulated ? "" : "--team <TeamID> "}--udid ${device.udid}` };
+    if (!xctestrun) return { ok: false, error: "ios_setup_required", message: `no runner build for this device — stop and tell the person to run: npx noracu ios-setup ${device.simulated ? "" : "--team <TeamID> "}--udid ${device.udid}` };
     if (g !== gen) return shut;   // shut down while the device, the lock or the build was looked up: nothing is started
     const start = () => api.startRunner({ udid: device.udid, xctestrun, bind: bind.bind, spawnImpl, env });
     let r = await start();
@@ -343,7 +343,7 @@ export function createIosSession({
         const st = await cur.client.call("app_state", { bundle_id: args.bundle_id }, { timeoutMs: 10000 });
         if (runner !== cur) return { ok: false, error: "runner_unreachable", message: "the runner stopped", delivery: "not_delivered" };
         if (!st.ok) return unread(st);
-        if (st.result?.state === 4) return { ok: false, error: "system_overlay", message: "the iPhone is showing something of its own over the app (Control Center pulled down, or the Home Screen while an app is still coming forward) — nothing was sent; look again with ios_snapshot in a moment, and if it is still there, ios_home closes it but leaves the app for the Home Screen (ios_launch brings the app back)", delivery: "not_delivered" };
+        if (st.result?.state === 4) return { ok: false, error: "system_overlay", message: "something of the iPhone's own is over the app (Control Center, for example) — call ios_snapshot in a moment; if it stays, ios_home leaves the app and ios_launch brings the app back", delivery: "not_delivered" };
       }
     }
     // The reads above can take seconds after the queue looked at the stop file and the gate at the lock (SpringBoard
@@ -361,10 +361,11 @@ export function createIosSession({
       const stop = stopCheck();
       if (!stop) return null;
       const m = /^(\w+): ([\s\S]*)$/.exec(stop) || [null, "user_stopped", stop];
-      return { ok: false, error: m[1], message: m[2].replace(/\s*[—;,]?\s*nothing was sent \((?:fail closed; )?delivery=not_delivered, retry=safe\)/, ""), delivery: "not_delivered" };
+      // the refusal's own delivery marker comes off (the input error adds one); an older wording said "nothing was sent" before it
+      return { ok: false, error: m[1], message: m[2].replace(/\s*[—;,]?\s*nothing was sent \((?:fail closed; )?delivery=not_delivered, retry=safe\)/, "").replace(/\s*\(delivery=[a-z_]+, retry=(?:safe|unsafe)\)\s*$/, ""), delivery: "not_delivered" };
     } : undefined;
     let r = await cur.client.call(op, args, { timeoutMs, beforeSend });
-    if (homeCovered && !r.ok && r.error === "app_not_foreground") r = { ...r, message: "the Home Screen is not what the iPhone is showing: an app or Spotlight is in front, and under com.apple.springboard only one tap on a button of a system alert is sent there — name the app that is in front (ios_snapshot with its bundle_id), or go to the Home Screen with ios_home", plain: true };
+    if (homeCovered && !r.ok && r.error === "app_not_foreground") r = { ...r, message: "the Home Screen is not what the iPhone is showing — an app or Spotlight is in front; name that app (ios_snapshot shows its bundle_id) or call ios_home", plain: true };
     // An input that got no answer may still be waiting inside the test session: the session ends now, so the
     // gesture cannot go out later (the protocol always said so). Any failure XCTest recorded ends it
     // as well, whichever command was answered with it — an input, a read, or the next command after a late one:
@@ -398,7 +399,7 @@ export function createIosSession({
     app_not_foreground: " — the app is not in front; call ios_launch first",
     app_not_running: " — the app is not running; call ios_launch first",
     // device run 2026-11-15: the refusal did not say which prompt was up, so the agent could not tell the person what to answer
-    system_alert: " — a system prompt is up on the iPhone; the person answers it there (noracu does not send input while one is up); look at it with ios_screenshot to tell them what it asks",
+    system_alert: " — a system prompt is up on the iPhone: look at it with ios_screenshot, then stop and tell the person what it asks; only the person answers it",
     no_keyboard: " — no keyboard is up; tap a text field first (ios_type with element_index does that)",
     ios_timeout: " — look before acting again (ios_snapshot)",
     xctest_issue: " — XCTest reported a failure while the command ran; look before acting again (ios_snapshot)",
@@ -414,7 +415,7 @@ export function createIosSession({
   const sbNever = (bundle) => {
     if (bundle !== SPRINGBOARD || !springboardDenied()) return null;
     const denied = approve(bundle, "input");
-    return { error: denied || `input_denied: input that names com.apple.springboard (the Home Screen) is not sent while app rules are in force (NORACU_APPROVAL_FILE or NORACU_DENY_APPS) — not even one tap on a system prompt's button; open apps with ios_launch, go home with ios_home ${NOT_SENT}` };
+    return { error: denied || `input_denied: input that names com.apple.springboard (the Home Screen) is not sent while app rules are on (NORACU_APPROVAL_FILE or NORACU_DENY_APPS) — open apps with ios_launch, go home with ios_home ${NOT_SENT}` };
   };
   // system_alert comes with two messages: an alert is up, or SpringBoard could not be read so one could not be ruled
   // out — only the first is told "a system prompt is up"
@@ -425,7 +426,7 @@ export function createIosSession({
   const readError = (r) => ({ error: `${r.error}: ${r.message || "the runner refused"}${r.error === "app_not_running" ? HINTS.app_not_running : ""}` });
   function pickBundle(a, input) {
     const b = a.bundle_id ?? current;
-    return b ? { bundle: b } : { error: `bundle_id required: name the app (ios_launch sets it for later calls)${input ? ` ${NOT_SENT}` : ""}` };
+    return b ? { bundle: b } : { error: `invalid_args: bundle_id is required — name the app, or call ios_launch first (it sets the app for later calls)${input ? ` ${NOT_SENT}` : ""}` };
   }
 
   // ---------- elements ----------
@@ -611,7 +612,7 @@ export function createIosSession({
         // only a text input is tapped to take the text: the index of a button or a row would be tapped as what
         // it is — a real press on it — and the text would then go to whatever holds the keyboard. Before the
         // gate: nothing is asked for an input that is not going to be sent.
-        if (!TEXTY.has(it.type) && it.type !== "secureTextField") return { error: `not_a_text_field: element_index ${a.element_index} is a ${it.type}${it.label ? ` (${JSON.stringify(String(it.label).slice(0, 40))})` : ""}, not a text field — nothing was tapped or typed; tap what brings the keyboard up with ios_tap, then call ios_type without element_index (delivery=not_delivered, retry=safe)` };
+        if (!TEXTY.has(it.type) && it.type !== "secureTextField") return { error: `not_a_text_field: element_index ${a.element_index} is a ${it.type}${it.label ? ` (${JSON.stringify(String(it.label).slice(0, 40))})` : ""}, not a text field — call ios_tap on what brings the keyboard up, then ios_type without element_index (delivery=not_delivered, retry=safe)` };
         const g = await gate(it.bundle);
         if (g) return g;
         if (it.epoch !== epoch) return stale(a.element_index);   // the gate started a runner: what was read is gone
@@ -661,7 +662,7 @@ export function createIosSession({
       const after = await textFields(bundle);
       // a failure XCTest recorded once the text had gone out: the "ok" the runner gave for it is in doubt
       if (heldIssue) return issueAt(takeHeld(), true);
-      const notConfirmed = { error: `type_not_confirmed: ${n} characters were typed in ${bundle} but ${key ? "the field that was tapped was not" : "no text field was"} seen to gain exactly that text (autocorrection or a field that hides its value can cause this) — read the field (ios_snapshot) before typing again ${UNKNOWN}` };
+      const notConfirmed = { error: `type_not_confirmed: ${n} characters were typed in ${bundle}, but ${key ? "the tapped field did not show" : "no text field showed"} exactly that text (autocorrection, or a hidden value) — check with ios_snapshot before typing again ${UNKNOWN}` };
       // The fields could not be read afterwards (the read failed, or the app has more elements than are read): the
       // text was not seen to be missing, which type_not_confirmed would say — unverified, and the result names the
       // side that could not be read

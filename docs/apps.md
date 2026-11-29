@@ -21,7 +21,7 @@ as useful as reports of apps that do not.
 | iTerm2 | snapshots only — terminals are on the default deny list, so no input is sent to them | a read-only run on 2026-11-17 |
 | Notification Center | waiting for a notification to arrive (`mac_wait`) | `test/e2e.mjs` |
 
-## iPhone
+## iPhone (experimental, off by default)
 
 | App | Backend | What was exercised | Record |
 |---|---|---|---|
@@ -31,8 +31,6 @@ as useful as reports of apps that do not.
 
 ## Known not to work well
 
-- Any app whose windows are all on another Space: they cannot be read ([known-issues.md](known-issues.md)).
-- Google Chrome through the Mac layer: it refuses web accessibility, so `mac_ax_state` shows its window
-  chrome but not the page — use the browser layer.
-- On the iPhone, a temporary input box that an app shows over its page (a comment box): see the limits in
-  [iphone.md](iphone.md).
+Apps and states known not to work — windows on another Space, Google Chrome's pages through the Mac layer
+(Chrome refuses web accessibility: use the browser layer), a temporary input box an app shows over its page on
+the experimental iPhone backends — are in [known-issues.md](known-issues.md) and [iphone.md](iphone.md).
